@@ -1,5 +1,18 @@
-Device: mps | parameters: 10.9M | vocab: 78 | training chars: 1,914,421
-step     0 | train loss 4.4746 | val loss 4.4750 | 12s
-step   250 | train loss 1.4198 | val loss 1.4259 | 220s
-step   500 | train loss 0.5979 | val loss 0.5949 | 443s
-step   750 | train loss 0.3651 | val loss 0.3623 | 669s
+no train.txt yet, generating it first
+Wrote 5,930 chats.
+Device: mps | parameters: 10.9M | vocab: 78 | training chars: 1,959,559
+step     0 | train loss 4.4768 | val loss 4.4795 | 12s
+step   250 | train loss 1.4548 | val loss 1.4184 | 241s
+step   500 | train loss 0.6380 | val loss 0.5950 | 513s
+step   750 | train loss 0.3649 | val loss 0.3651 | 785s
+step  1000 | train loss 0.2624 | val loss 0.2657 | 1065s
+step  1250 | train loss 0.2157 | val loss 0.2209 | 1355s
+step  1500 | train loss 0.1898 | val loss 0.1936 | 1868s
+step  1750 | train loss 0.1689 | val loss 0.1751 | 2177s
+step  2000 | train loss 0.1545 | val loss 0.1599 | 2517s
+step  2250 | train loss 0.1452 | val loss 0.1526 | 2888s
+step  2500 | train loss 0.1429 | val loss 0.1433 | 3244s
+step  2750 | train loss 0.1422 | val loss 0.1450 | 3596s
+step  3000 | train loss 0.1343 | val loss 0.1437 | 3894s
+Saved checkpoints/model.pt
+Saved results/loss_chart.png

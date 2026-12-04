@@ -1,0 +1,79 @@
+# Builds the download-and-run app for Windows and macOS and attaches both to a
+# GitHub release. Runs when I push a version tag like v1.0.0.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            zip: PC-Building-AI-Windows.zip
+          - os: macos-latest
+            zip: PC-Building-AI-macOS.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build
+        run: pyinstaller pc_ai.spec --noconfirm
+
+      - name: Quick test
+        shell: bash
+        run: printf '$1200 gaming pc\nquit\n' | dist/PC-Building-AI/PC-Building-AI
+
+      - name: Zip (Windows)
+        if: runner.os == 'Windows'
+        run: Compress-Archive -Path dist/PC-Building-AI -DestinationPath ${{ matrix.zip }}
+
+      - name: Zip (macOS)
+        if: runner.os == 'macOS'
+        run: ditto -c -k --keepParent dist/PC-Building-AI ${{ matrix.zip }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.zip }}
+          path: ${{ matrix.zip }}
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            PC-Building-AI-Windows.zip
+            PC-Building-AI-macOS.zip
+          body: |
+            Download the zip for your computer, unzip it, and run **PC-Building-AI** inside the folder.
+            The trained AI model is included, so there's nothing to install or train.
+
+            **Windows:** double-click `PC-Building-AI.exe`. If SmartScreen pops up, click "More info" then "Run anyway".
+
+            **macOS (Apple Silicon):** macOS blocks apps from unknown developers. Open Terminal and run
+            `xattr -dr com.apple.quarantine ~/Downloads/PC-Building-AI`, then double-click `PC-Building-AI`.
+
+            Prices are from mid-2025, not live.
