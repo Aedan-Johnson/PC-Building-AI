@@ -20,7 +20,7 @@ I also want to go into cybersecurity, networking and artifical intelligence. Eve
 The easiest way: grab the latest [release](https://github.com/Aedan-Johnson/PC-Building-AI/releases/latest). There's a zip for Windows and one for macOS (Apple Silicon). Each has everything in it, including the trained AI, so you don't need Python or to train anything.
 
 - **Windows:** unzip it, open the folder and double-click `PC-Building-AI.exe`. If SmartScreen pops up, click "More info" and then "Run anyway".
-- **macOS:** unzip it into Downloads. macOS blocks apps from unknown developers, so open Terminal once and run `xattr -dr com.apple.quarantine ~/Downloads/PC-Building-AI`. Then double-click `PC-Building-AI` in the folder.
+- **macOS:** unzip it. The app isn't signed by an Apple developer, so macOS blocks it the first time ("library load disallowed by system policy"). To fix that, open Terminal, type `xattr -dr com.apple.quarantine ` (with a space at the end), drag the unzipped folder into the Terminal window, and press Enter. Then double-click `PC-Building-AI` in the folder.
 
 The app is the same terminal chat as running the code yourself. It's big (a few hundred MB) because PyTorch is packed inside.
 

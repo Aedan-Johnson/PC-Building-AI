@@ -73,7 +73,8 @@ jobs:
 
             **Windows:** double-click `PC-Building-AI.exe`. If SmartScreen pops up, click "More info" then "Run anyway".
 
-            **macOS (Apple Silicon):** macOS blocks apps from unknown developers. Open Terminal and run
-            `xattr -dr com.apple.quarantine ~/Downloads/PC-Building-AI`, then double-click `PC-Building-AI`.
+            **macOS (Apple Silicon):** the app isn't signed, so macOS blocks it the first time. Open Terminal, type
+            `xattr -dr com.apple.quarantine ` (with a space at the end), drag the unzipped folder into the window,
+            press Enter, then double-click `PC-Building-AI` in the folder.
 
             Prices are from mid-2025, not live.
