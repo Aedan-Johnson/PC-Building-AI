@@ -39,6 +39,16 @@ AI: not possible bro 😭🥀 For real though, that's too low, sorry. The cheape
 
 It handles casual typing, remembers the conversation, and knows five uses: gaming, streaming, editing, school and office. Silly budgets get an honest answer, like the one above.
 
+### With vs without a trained model
+
+The trained model (`checkpoints/model.pt`) isn't in the repo because it's too big, so a fresh download doesn't have one until you train it.
+
+**Without a trained model** (you skipped training, or it hasn't run yet): the chat still works. When it starts it tells you there's no model yet. Every build comes from the rule based builder, which always passes the checker, so you still get good answers. The AI just isn't writing any of them.
+
+**With a trained model** (after `python pc_ai.py train`, or letting the first run finish): when you ask for a build, the AI writes one first. If it passes all 7 checker rules, you see it, and the reply says the AI came up with it. If it fails any rule, you get the builder's build instead, so you never see a broken one.
+
+Some answers come from the code either way, even with a trained model: builds around parts you asked for, compatibility checks, single part picks, and "what is a ___" questions. So the difference shows up in plain budget builds like `$1200 gaming pc`. Running `python pc_ai.py eval` with a model also shows how many of the AI's own builds passed the checker.
+
 <details>
 <summary><b>Stuff you can ask it</b></summary>
 
