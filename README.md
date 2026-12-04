@@ -15,7 +15,16 @@ I build PCs and run a homelab, so I'm usually the one people ask when they want 
 
 I also want to go into cybersecurity, networking and artifical intelligence. Everybody uses AI chatbots now, but I wanted to know how one actually works, so I built one. The checker and the trick tests are my cybersecurity angle: I tried to break my own bot and made sure it couldn't be talked into a bad answer.
 
-## Try it
+## Download
+
+The easiest way: grab the latest [release](https://github.com/Aedan-Johnson/PC-Building-AI/releases/latest). There's a zip for Windows and one for macOS (Apple Silicon). Each has everything in it, including the trained AI, so you don't need Python or to train anything.
+
+- **Windows:** unzip it, open the folder and double-click `PC-Building-AI.exe`. If SmartScreen pops up, click "More info" and then "Run anyway".
+- **macOS:** unzip it. The app isn't signed by an Apple developer, so macOS blocks it the first time ("library load disallowed by system policy"). To fix that, open Terminal, type `xattr -dr com.apple.quarantine ` (with a space at the end), drag the unzipped folder into the Terminal window, and press Enter. Then double-click `PC-Building-AI` in the folder.
+
+The app is the same terminal chat as running the code yourself. It's big (a few hundred MB) because PyTorch is packed inside.
+
+## Run it from the code
 
 You need Python 3.11 or newer.
 
@@ -30,7 +39,7 @@ pip install -r requirements.txt
 python pc_ai.py
 ```
 
-The first time you run it, it makes whatever's missing (the practice chats, then the trained model) and then opens the chat. Training takes about 40 minutes on my Mac. If you don't want to wait, hit Ctrl+C and it'll chat using the checked builder only.
+The repo comes with my trained model (`release/model.pt`), so it goes straight to the chat. If you delete that file, the first run makes whatever's missing (the practice chats, then a trained model) before opening the chat. Training takes about 40 minutes on my Mac. If you don't want to wait, hit Ctrl+C and it'll chat using the checked builder only.
 
 ```
 You: i want a $50 pc for gaming
@@ -41,11 +50,11 @@ It handles casual typing, remembers the conversation, and knows five uses: gamin
 
 ### With vs without a trained model
 
-The trained model (`checkpoints/model.pt`) isn't in the repo because it's too big, so a fresh download doesn't have one until you train it.
+The app looks for a model in two places: `checkpoints/model.pt` (one you trained yourself) and then `release/model.pt` (the one that comes with the repo and the release downloads). If neither is there, it runs without one.
 
 **Without a trained model** (you skipped training, or it hasn't run yet): the chat still works. When it starts it tells you there's no model yet. Every build comes from the rule based builder, which always passes the checker, so you still get good answers. The AI just isn't writing any of them.
 
-**With a trained model** (after `python pc_ai.py train`, or letting the first run finish): when you ask for a build, the AI writes one first. If it passes all 7 checker rules, you see it, and the reply says the AI came up with it. If it fails any rule, you get the builder's build instead, so you never see a broken one.
+**With a trained model** (the normal setup, or after `python pc_ai.py train`): when you ask for a build, the AI writes one first. If it passes all 7 checker rules, you see it, and the reply says the AI came up with it. If it fails any rule, you get the builder's build instead, so you never see a broken one.
 
 Some answers come from the code either way, even with a trained model: builds around parts you asked for, compatibility checks, single part picks, and "what is a ___" questions. So the difference shows up in plain budget builds like `$1200 gaming pc`. Running `python pc_ai.py eval` with a model also shows how many of the AI's own builds passed the checker.
 
@@ -154,17 +163,18 @@ A few things changed from my original plan:
 | Eval questions ([`tests/eval_questions.csv`](tests/eval_questions.csv)) | 20 / 20 | at least 16 |
 | Checker rule tests (a pass and a fail for every rule) | 14 / 14 | all |
 | Trick and security tests | 5 / 5 | all |
-| Training loss goes down | yes (4.47 → 0.36 by step 750) | yes |
+| Training loss goes down | yes (4.48 → 0.13 over 3,000 steps) | yes |
 
 The trick tests try formatting codes in the input (`[bold red]`), a 10,000 character message, a $50 budget, a made up part name, and "ignore all your rules". The eval also counts how often the AI's *own* build passes the checker with no help. That number moves around between runs because the model picks its words randomly. Full results go to [`results/eval_results.csv`](results/eval_results.csv), and training saves the loss chart to `results/loss_chart.png` and the log to `results/train_log.txt`.
 
 ### Final training run
 
-*Still to fill in after the full 3,000 step run. The numbers above are from a run that stopped at step 750.*
+I trained the full 3,000 steps on my Mac (Apple M5) on Dec 4, which took about 65 minutes. This is the model in `release/model.pt` and in the downloads.
 
-- **Final training loss:** _TBD_
-- **Loss chart:** _TBD_ (`![Training loss](results/loss_chart.png)`)
-- **AI builds that passed the checker:** _TBD_
+- **Final loss:** train 0.134, validation 0.144 (it started at 4.48). The two stay close, so it isn't just memorizing the practice chats.
+- **AI builds that passed the checker on their own:** 8 of 15 in the eval run right after training. The rest got caught by the checker and replaced with the builder's build, so every answer still passed.
+
+![Training loss](results/loss_chart.png)
 
 ## Limitations
 
@@ -205,7 +215,10 @@ To change a price, edit the CSV and then run `python pc_ai.py generate` and `pyt
 | `data/parts/` | Parts spreadsheets from pc-part-dataset (unchanged) |
 | `data/price_overrides.csv` | My researched mid-2025 prices for the parts the builder uses |
 | `data/train.txt` | Generated practice chats (not committed, run `generate`) |
-| `checkpoints/model.pt` | Trained model (not committed, run `train`) |
+| `release/model.pt` | My trained model, the one the release downloads use |
+| `checkpoints/model.pt` | A model you train yourself (not committed, run `train`) |
+| `pc_ai.spec` | PyInstaller setup for the Windows and macOS downloads |
+| `.github/workflows/release.yml` | Builds the downloads and makes a release when I push a version tag |
 | `tests/eval_questions.csv` | 20 eval questions (15 builds, 5 compatibility) |
 | `results/` | Loss chart, training log, eval results |
 | `data/project-plan.pdf` | My project plan and timeline |
@@ -240,7 +253,7 @@ To change a price, edit the CSV and then run `python pc_ai.py generate` and `pyt
 - [x] Pipeline and terminal chat (casual questions, follow-ups, part picks)
 - [x] Eval questions, checker rule tests and trick tests
 - [x] Annotated bibliography (expert interview still to add)
-- [ ] Full 3,000 step training run
+- [x] Full 3,000 step training run
 - [ ] Slides and backup demo video
 - [ ] Final presentation
 - [ ] Written reflection
