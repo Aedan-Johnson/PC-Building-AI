@@ -12,15 +12,7 @@ Commands (run from anywhere):
     python pc_ai.py train           train the model -> checkpoints/model.pt
     python pc_ai.py eval            run tests/eval_questions.csv + trick tests
 
-The parts data lives in data/parts/*.csv (from docyx/pc-part-dataset, unchanged).
-
-Sections:
-    1. Paths and settings          7. Model (GPT)
-    2. Parts data and catalog      8. Training
-    3. Checker (7 rules)           9. Pipeline (AI + checker)
-    4. Rule based builder         10. Terminal chat
-    5. Chat generator             11. Eval and trick tests
-    6. Tokenizer                  12. Command line
+Parts data is in data/parts/*.csv (from docyx/pc-part-dataset).
 """
 
 from __future__ import annotations
@@ -39,9 +31,7 @@ from pathlib import Path
 import pandas as pd
 
 
-# =============================================================================
-# 1. PATHS AND SETTINGS
-# =============================================================================
+# ---- 1. PATHS AND SETTINGS ----
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
@@ -52,20 +42,17 @@ RESULTS_DIR = ROOT / "results"
 EVAL_FILE = ROOT / "tests" / "eval_questions.csv"
 PRICE_FILE = DATA_DIR / "price_overrides.csv"
 
-PRICE_NOTE = ("Prices are typical US prices from mid-2025 (June to August 2025), used because "
-              "they were stable. They do not reflect today's prices, especially for RAM and "
-              "SSDs, which rose sharply in the 2025-26 memory shortage.")
+PRICE_NOTE = ("Prices are from summer 2025 (US) since they were stable then. RAM and SSDs "
+              "cost a lot more now because of the 2025-26 memory shortage.")
 
-MAX_INPUT_CHARS = 1000   # security: cut off giant walls of text
-PSU_HEADROOM = 1.3       # PSU watts must be >= (CPU TDP + GPU power) * 1.3
+MAX_INPUT_CHARS = 1000   # cut off giant walls of text
+PSU_HEADROOM = 1.3       # psu watts >= (cpu tdp + gpu power) * 1.3
 USES = ["gaming", "school", "streaming", "editing", "office"]
 
 
-# =============================================================================
-# 2. PARTS DATA AND CATALOG
-# =============================================================================
+# ---- 2. PARTS DATA AND CATALOG ----
 
-# Category name -> CSV file in data/parts/ (files from docyx/pc-part-dataset)
+# category -> csv file in data/parts/
 FILES = {
     "cpus": "cpu.csv",
     "motherboards": "motherboard.csv",
@@ -80,21 +67,19 @@ CATEGORIES = list(FILES)
 
 
 def load_parts() -> dict[str, pd.DataFrame]:
-    """Return {category: DataFrame} for every CSV in data/parts/."""
     return {cat: pd.read_csv(PARTS_DIR / file) for cat, file in FILES.items()}
 
 
 def all_part_names(parts: dict[str, pd.DataFrame]) -> set[str]:
-    """Every part name across all raw categories."""
     names = set()
     for df in parts.values():
         names.update(df["name"].astype(str))
     return names
 
 
-# --- Extra specs the dataset does not include --------------------------------
+# Extra specs the dataset doesn't have
 
-# CPU socket, worked out from the microarchitecture column.
+# cpu socket from the microarchitecture column
 SOCKET_BY_ARCH = {
     "Zen 5": "AM5", "Zen 4": "AM5", "Zen 3": "AM4",
     "Alder Lake": "LGA1700", "Raptor Lake": "LGA1700",
@@ -102,9 +87,8 @@ SOCKET_BY_ARCH = {
 }
 SOCKETS = set(SOCKET_BY_ARCH.values())
 
-# GPU chipset -> (typical board power in watts, rough relative performance).
-# Power numbers are the makers' official board power / TGP. The performance
-# number is a rough ranking (RTX 4060 = 100) used only to pick better cards.
+# gpu chipset -> (board power in watts, rough performance score where RTX 4060 = 100)
+# watts are the official board power / TGP, the score is just for ranking cards
 GPU_SPECS = {
     "RTX 3050 6GB": (70, 45), "RTX 3050": (130, 60), "RTX 3060": (170, 85),
     "RTX 3060 Ti": (200, 110), "RTX 3070": (220, 125), "RTX 3070 Ti": (290, 132),
@@ -129,9 +113,8 @@ GPU_SPECS = {
     "Arc B580": (190, 105),
 }
 
-# Case type -> (motherboard sizes it fits, max GPU length in mm).
-# NOTE: the dataset has no GPU clearance, so these are conservative ESTIMATES
-# for each case type, not manufacturer specs. Replace with real specs if added.
+# case type -> (board sizes it fits, max gpu length in mm)
+# the dataset doesn't have gpu clearance so these are my safe guesses per case type
 CASE_SPECS = {
     "ATX Full Tower": ({"EATX", "ATX", "Micro ATX", "Mini ITX"}, 400),
     "ATX Mid Tower": ({"ATX", "Micro ATX", "Mini ITX"}, 360),
@@ -145,14 +128,14 @@ BOARD_BRANDS = ("Asus", "MSI", "Gigabyte", "ASRock")
 PSU_BRANDS = ("Corsair", "EVGA", "SeaSonic", "be quiet!", "MSI", "Thermaltake", "Silverstone",
               "Asus", "Super Flower", "Cooler Master", "NZXT", "Montech", "FSP", "Lian Li", "Fractal")
 
-# Efficiency ratings missing from the dataset (Corsair rates the 2025 RMe series Gold).
+# missing from the dataset, the 2025 RMe series is Gold
 PSU_EFFICIENCY_FIX = {
     "Corsair RM750e (2025)": "gold",
     "Corsair RM850e (2025)": "gold",
     "Corsair RM1000e (2025)": "gold",
 }
 
-# Air coolers that fit AM4, AM5, LGA1700 and LGA1851 (checked on maker sites).
+# air coolers that fit AM4, AM5, LGA1700 and LGA1851
 COOLERS = [
     "Thermalright Assassin X 120 Refined SE",
     "ID-COOLING SE-214-XT",
@@ -163,7 +146,7 @@ COOLERS = [
     "Noctua NH-D15 G2",
 ]
 
-# Build slots, in the order they are shown, with their display labels.
+# build slots in display order
 SLOTS = ["cpu", "cooler", "motherboard", "ram", "gpu", "storage", "psu", "case"]
 LABELS = {
     "cpu": "CPU", "cooler": "CPU Cooler", "motherboard": "Motherboard",
@@ -202,17 +185,12 @@ def gpu_key(chipset: str) -> str | None:
 
 
 class Catalog:
-    """The cleaned parts list the checker and builder use.
-
-    Every part has a unique display name per slot, plus the extra columns the
-    checker needs (socket, ram_type, power, max_gpu, ...).
-    """
+    """Cleaned up parts list that the checker and builder use."""
 
     def __init__(self, by_slot: dict[str, dict[str, dict]]):
         self.by_slot = by_slot
         self.sorted = {s: sorted(d.values(), key=lambda r: r["price"]) for s, d in by_slot.items()}
-        # The builder only picks parts whose price was researched (price_overrides.csv).
-        # If a slot has none, it falls back to every part in that slot.
+        # builder only picks parts with a researched price (price_overrides.csv), or all of them if none
         self.pick = {s: [r for r in rows if r.get("verified")] or rows for s, rows in self.sorted.items()}
         self.boards_by_socket: dict[str, list[dict]] = {}
         for b in self.pick["motherboard"]:
@@ -229,7 +207,7 @@ class Catalog:
 
 
 def build_catalog(parts: dict[str, pd.DataFrame] | None = None) -> Catalog:
-    """Turn the raw spreadsheets into a Catalog (keeps the cheapest duplicate)."""
+    """Raw csvs -> Catalog. If a name shows up twice keep the cheaper one."""
     parts = parts if parts is not None else load_parts()
     by_slot: dict[str, dict[str, dict]] = {s: {} for s in SLOTS}
 
@@ -310,7 +288,7 @@ def build_catalog(parts: dict[str, pd.DataFrame] | None = None) -> Catalog:
 
 
 def apply_price_list(by_slot: dict[str, dict[str, dict]]) -> None:
-    """Replace dataset prices with the researched prices in data/price_overrides.csv."""
+    """Swap in my researched prices from data/price_overrides.csv."""
     if not PRICE_FILE.exists():
         return
     with open(PRICE_FILE, newline="", encoding="utf-8") as f:
@@ -330,20 +308,17 @@ def get_catalog() -> Catalog:
     return build_catalog()
 
 
-# =============================================================================
-# 3. CHECKER (7 RULES)
-# =============================================================================
-# Each rule returns a list of problem strings. Empty list = the rule passed.
-# A `build` is a dict of slot -> part name, e.g. {"cpu": "AMD Ryzen 5 7600", ...}.
-# Rules skip themselves when the parts they need are not in the build, so the
-# same rules also answer "will X work with Y?" questions.
+# ---- 3. CHECKER (7 RULES) ----
+# each rule returns a list of problems, empty list means it passed.
+# build = {slot: part name}. rules skip if their parts aren't in the build,
+# so the same rules work for "will X work with Y" questions too.
 
 def check_socket(build, parts: Catalog) -> list[str]:
     """Rule 1: CPU socket matches the motherboard."""
     cpu, mb = parts.get("cpu", build.get("cpu")), parts.get("motherboard", build.get("motherboard"))
     if cpu and mb and cpu["socket"] != mb["socket"]:
-        return [f"The {cpu['name']} uses the {cpu['socket']} socket, but the "
-                f"{mb['name']} is an {mb['socket']} board."]
+        return [f"The {cpu['name']} is an {cpu['socket']} chip and the {mb['name']} is an "
+                f"{mb['socket']} board, so it physically won't go in."]
     return []
 
 
@@ -351,7 +326,7 @@ def check_ram_type(build, parts: Catalog) -> list[str]:
     """Rule 2: RAM type matches the motherboard."""
     ram, mb = parts.get("ram", build.get("ram")), parts.get("motherboard", build.get("motherboard"))
     if ram and mb and ram["ram_type"] != mb["ram_type"]:
-        return [f"The memory is {ram['ram_type']}, but the {mb['name']} needs {mb['ram_type']}."]
+        return [f"That RAM is {ram['ram_type']} but the {mb['name']} takes {mb['ram_type']}, they won't slot in."]
     return []
 
 
@@ -359,7 +334,7 @@ def check_motherboard_fits_case(build, parts: Catalog) -> list[str]:
     """Rule 3: Motherboard form factor is supported by the case."""
     mb, case = parts.get("motherboard", build.get("motherboard")), parts.get("case", build.get("case"))
     if mb and case and mb["form_factor"] not in case["fits"]:
-        return [f"The {mb['name']} is {mb['form_factor']}, which does not fit the "
+        return [f"The {mb['name']} is {mb['form_factor']} and that's too big for the "
                 f"{case['name']} ({case['type']})."]
     return []
 
@@ -368,8 +343,8 @@ def check_gpu_fits_case(build, parts: Catalog) -> list[str]:
     """Rule 4: GPU length <= case max GPU length."""
     gpu, case = parts.get("gpu", build.get("gpu")), parts.get("case", build.get("case"))
     if gpu and case and gpu["length"] > case["max_gpu"]:
-        return [f"The {gpu['name']} is {gpu['length']:g} mm long, but the {case['name']} "
-                f"only fits cards up to about {case['max_gpu']} mm."]
+        return [f"The {gpu['name']} is {gpu['length']:g} mm long and the {case['name']} "
+                f"only has room for about {case['max_gpu']} mm, so it won't fit."]
     return []
 
 
@@ -385,7 +360,8 @@ def check_psu_wattage(build, parts: Catalog) -> list[str]:
     if psu and (build.get("cpu") or build.get("gpu")):
         need = psu_needed(build, parts)
         if psu["wattage"] < need:
-            return [f"The {psu['name']} is {psu['wattage']} W, but this build needs at least {need} W."]
+            return [f"The {psu['name']} is only {psu['wattage']} W and this build wants at least {need} W. "
+                    "I wouldn't risk it."]
     return []
 
 
@@ -397,7 +373,7 @@ def check_budget(build, parts: Catalog, budget: float) -> list[str]:
     """Rule 6: Total price is within budget."""
     total = build_total(build, parts)
     if total > budget:
-        return [f"The total is ${total:,.2f}, which is over the ${budget:,.0f} budget."]
+        return [f"That comes to ${total:,.2f}, which is over your ${budget:,.0f} budget."]
     return []
 
 
@@ -408,15 +384,12 @@ def check_parts_exist(build, parts: Catalog) -> list[str]:
         if slot not in SLOTS:
             problems.append(f"'{slot}' is not a part type I know.")
         elif parts.get(slot, name) is None:
-            problems.append(f"'{name}' is not in my {LABELS[slot].lower()} list.")
+            problems.append(f"I can't find '{name}' in my {LABELS[slot].lower()} list.")
     return problems
 
 
 def check_build(build, parts: Catalog, budget: float | None = None) -> list[str]:
-    """Run every rule. Returns all problems found (empty list = valid build).
-
-    Rule 7 runs first: if a part doesn't exist, the other rules can't look it up.
-    """
+    """Run every rule. Rule 7 goes first since the others can't look up a fake part."""
     problems = check_parts_exist(build, parts)
     if problems:
         return problems
@@ -432,23 +405,21 @@ def missing_slots(build) -> list[str]:
     return [s for s in SLOTS if not build.get(s)]
 
 
-# =============================================================================
-# 4. RULE BASED BUILDER
-# =============================================================================
-# Makes a correct build for a budget. Used to write the practice chats and as
-# the safe fallback whenever the AI's own answer fails the checker.
+# ---- 4. RULE BASED BUILDER ----
+# makes a valid build for a budget. used for the training chats and as the
+# fallback when the AI's answer fails the checker
 
-# Share of the budget for (CPU, GPU) per use.
+# (cpu, gpu) share of the budget
 USE_SPLIT = {
     "gaming": (0.20, 0.42), "streaming": (0.27, 0.35), "editing": (0.30, 0.30),
     "school": (0.25, 0.18), "office": (0.25, 0.15),
 }
-# Which part gets leftover money first.
+# what gets leftover money first
 UPGRADE_ORDER = {
     "gaming": ("gpu", "cpu"), "streaming": ("gpu", "cpu"), "editing": ("cpu", "gpu"),
     "school": (), "office": (),
 }
-# Office and school PCs don't get faster with more money, so cap what they spend.
+# office/school pcs don't need more than this
 BASIC_USE_CAP = 900
 
 
@@ -469,18 +440,18 @@ def _best_within(items, limit, score):
 
 
 def _cheapest(items, ok, min_price=0.0):
-    """Cheapest item at or above min_price; if none, the priciest one below it."""
+    """Cheapest one at or above min_price, otherwise the most expensive one under it."""
     fallback = None
     for it in items:
         if ok(it):
             if it["price"] >= min_price:
                 return it
-            fallback = it  # items are sorted by price, so this keeps the priciest
+            fallback = it
     return fallback
 
 
 def complete_build(cpu, gpu, use, budget, cat: Catalog) -> dict | None:
-    """Pick the cheapest sensible parts that work with this CPU and GPU."""
+    """Fill in the rest of the build around this cpu and gpu."""
     boards = [b for b in cat.boards_by_socket.get(cpu["socket"], [])
               if b["form_factor"] in ("ATX", "Micro ATX") and b["name"].startswith(BOARD_BRANDS)]
     mb = _cheapest(boards, lambda b: True, min(0.07 * budget, 250))
@@ -530,13 +501,13 @@ def _make_build_cached(budget: float, use: str) -> tuple | None:
             if ok(candidate):
                 build = candidate
                 break
-    if build is None:  # last try: the cheapest CPU and GPU
+    if build is None:  # last try with the cheapest cpu and gpu
         candidate = complete_build(cat.pick["cpu"][0], cat.pick["gpu"][0], use, spend, cat)
         if not ok(candidate):
             return None
         build = candidate
 
-    # Spend leftover money on the part that matters most for this use.
+    # spend leftover money on whatever matters most for this use
     for _ in range(2):
         for slot in UPGRADE_ORDER[use]:
             current = cat.get(slot, build[slot])
@@ -555,7 +526,7 @@ def _make_build_cached(budget: float, use: str) -> tuple | None:
 
 
 def make_build(budget: float, use: str = "gaming") -> dict | None:
-    """A checked build within budget, or None if the budget is too low."""
+    """Checked build under budget, or None if the budget is too low."""
     result = _make_build_cached(float(budget), use if use in USE_SPLIT else "gaming")
     return dict(result) if result else None
 
@@ -580,7 +551,7 @@ TRAIN_INTROS = [
 
 
 def format_build(build, cat: Catalog, budget: float, use: str, rng=random) -> str:
-    """The text format the AI learns and the pipeline parses back (part lines never change)."""
+    """Build as text. The AI trains on this and parse_ai_build reads it back, so don't change the part lines."""
     lines = [rng.choice(TRAIN_INTROS).format(budget=f"{budget:,.0f}", use=use)]
     for slot in SLOTS:
         lines.append(f"{LABELS[slot]}: {build[slot]} (${cat.get(slot, build[slot])['price']:,.2f})")
@@ -588,9 +559,7 @@ def format_build(build, cat: Catalog, budget: float, use: str, rng=random) -> st
     return "\n".join(lines)
 
 
-# =============================================================================
-# 5. CHAT GENERATOR
-# =============================================================================
+# ---- 5. CHAT GENERATOR ----
 
 BUDGET_QUESTIONS = [
     "I have ${budget} for {a_use} PC.",
@@ -617,7 +586,7 @@ BUDGET_QUESTIONS = [
     "What should a ${budget} {use} PC have in it?",
 ]
 
-# Casual ways people actually type. {money} is filled with $1,200 / 1200 / 1.2k / 1200 bucks...
+# how people actually type. {money} becomes $1,200 / 1200 / 1.2k / 1200 bucks etc
 CASUAL_QUESTIONS = [
     "{use} pc {money}",
     "{money} {use} build",
@@ -671,40 +640,41 @@ COMPAT_QUESTIONS = [
     "Quick question: {part_a} with {part_b}, will that work?",
 ]
 
-# Pairs of slots that have a rule between them.
+# slot pairs that have a rule between them
 COMPAT_PAIRS = [("cpu", "motherboard"), ("ram", "motherboard"),
                 ("motherboard", "case"), ("gpu", "case")]
 
 
 def compat_answer(found: dict[str, str], cat: Catalog) -> tuple[bool, str]:
-    """Answer a 'will these work together?' question using only the checker."""
+    """Answer a "will these work together" question with the checker."""
     problems = check_build(found, cat)
     if problems:
-        return False, random.choice(["No.", "Nope, those won't work together.",
-                                     "Heads up, that combo won't work."]) + " " + " ".join(problems)
+        return False, random.choice(["Nope, those won't work together.",
+                                     "Ah, unfortunately that combo won't work.",
+                                     "I'd hold off on that one."]) + " " + " ".join(problems)
     get = lambda s: cat.get(s, found.get(s))
     cpu, mb, ram, gpu, case, psu = (get(s) for s in ("cpu", "motherboard", "ram", "gpu", "case", "psu"))
     reasons = []
     if cpu and mb:
         reasons.append(f"The {cpu['name']} and {mb['name']} both use the {cpu['socket']} socket.")
     if ram and mb:
-        reasons.append(f"The {mb['name']} takes {mb['ram_type']}, the same as the memory.")
+        reasons.append(f"The {mb['name']} takes {mb['ram_type']} and so does that RAM.")
     if mb and case:
-        reasons.append(f"The {case['name']} fits {mb['form_factor']} boards.")
+        reasons.append(f"The {case['name']} has room for {mb['form_factor']} boards.")
     if gpu and case:
         reasons.append(f"The {gpu['name']} is {gpu['length']:g} mm and the {case['name']} "
-                       f"fits cards up to about {case['max_gpu']} mm.")
+                       f"takes cards up to about {case['max_gpu']} mm, so plenty of room.")
     if psu and (cpu or gpu):
-        reasons.append(f"The {psu['name']} has enough power ({psu['wattage']} W, "
-                       f"needs {psu_needed(found, cat)} W).")
+        reasons.append(f"The {psu['name']} has plenty of power ({psu['wattage']} W, "
+                       f"you need about {psu_needed(found, cat)} W).")
     if not reasons:
-        return True, "I don't have a rule that links those parts, so nothing conflicts."
-    return True, random.choice(["Yes.", "Yep, those work together.",
-                                "Good news, they're compatible."]) + " " + " ".join(reasons)
+        return True, "Those two don't really depend on each other, so you're fine there."
+    return True, random.choice(["Yep, those work together.", "You're good, those are compatible.",
+                                "Good news, that combo works."]) + " " + " ".join(reasons)
 
 
 def generate_chats(seed: int = 0) -> int:
-    """Write data/train.txt. Every build is checked before it is written."""
+    """Write data/train.txt (every build gets checked first)."""
     rng = random.Random(seed)
     cat = get_catalog()
     chats = []
@@ -725,12 +695,12 @@ def generate_chats(seed: int = 0) -> int:
                     q = q.lower()
                 chats.append(f"User: {q}\nBot: {format_build(build, cat, budget, use, rng)}")
 
-    # Compatibility chats: about half pass and half fail the checker.
+    # compat chats, about half pass and half fail
     pool = {s: [p["name"] for p in cat.sorted[s] if p["price"] < 700] for s in SLOTS}
     for _ in range(2500):
         a, b = rng.choice(COMPAT_PAIRS)
         found = {a: rng.choice(pool[a]), b: rng.choice(pool[b])}
-        if rng.random() < 0.5 and (a, b) == ("cpu", "motherboard"):  # make matches common
+        if rng.random() < 0.5 and (a, b) == ("cpu", "motherboard"):  # otherwise almost none match
             socket = cat.get("cpu", found["cpu"])["socket"]
             found["motherboard"] = rng.choice(cat.boards_by_socket[socket])["name"]
         _, reply = compat_answer(found, cat)
@@ -742,12 +712,10 @@ def generate_chats(seed: int = 0) -> int:
     return len(chats)
 
 
-# =============================================================================
-# 6. TOKENIZER
-# =============================================================================
+# ---- 6. TOKENIZER ----
 
 class CharTokenizer:
-    """Character level: every character is one token."""
+    """Every character is one token."""
 
     def __init__(self, text: str = "", chars: list[str] | None = None):
         self.chars = chars if chars is not None else sorted(set(text))
@@ -765,15 +733,12 @@ class CharTokenizer:
         return "".join(self.chars[i] for i in ids)
 
 
-# =============================================================================
-# 7. MODEL (GPT)
-# =============================================================================
-# Reference: Karpathy "Let's build GPT" and Raschka "LLMs from scratch" ch. 3-5.
-# torch is only imported when the model is used, so the chat still works with
-# the checked builder before a model is trained.
+# ---- 7. MODEL (GPT) ----
+# based on Karpathy "Let's build GPT" and Raschka "LLMs from scratch" ch. 3-5.
+# torch only gets imported here so the chat still works before there's a model
 
 CONFIG = {
-    "block_size": 512,   # max characters of context (a full answer is ~450)
+    "block_size": 512,   # a full answer is ~450 chars
     "n_embd": 384,
     "n_head": 6,
     "n_layer": 6,
@@ -839,7 +804,7 @@ def gpt_class():
         @torch.no_grad()
         def generate(self, idx, max_new_tokens: int, temperature: float = 0.7,
                      top_k: int | None = 10, stop=None):
-            """Add tokens one at a time. `stop(idx)` can end generation early."""
+            # stop(idx) can end it early
             for i in range(max_new_tokens):
                 logits, _ = self(idx[:, -self.config["block_size"]:])
                 logits = logits[:, -1, :] / max(temperature, 1e-5)
@@ -864,16 +829,14 @@ def pick_device() -> str:
     return "cpu"
 
 
-# =============================================================================
-# 8. TRAINING
-# =============================================================================
+# ---- 8. TRAINING ----
 
 def train(steps: int = 3000, batch_size: int = 32, lr: float = 3e-4, eval_every: int = 250) -> None:
-    """Train on data/train.txt; save checkpoints/model.pt and results/loss_chart.png."""
+    """Train on data/train.txt, saves checkpoints/model.pt and results/loss_chart.png."""
     import torch
 
     if not TRAIN_FILE.exists():
-        print("No data/train.txt yet, generating it first...")
+        print("no train.txt yet, generating it first")
         print(f"Wrote {generate_chats():,} chats.")
     text = TRAIN_FILE.read_text(encoding="utf-8")
     tok = CharTokenizer(text)
@@ -955,32 +918,27 @@ def save_loss_chart(history) -> None:
     print(f"Saved {(RESULTS_DIR / 'loss_chart.png').relative_to(ROOT)}")
 
 
-_MODEL_CACHE: dict = {}
-
-
+@lru_cache(maxsize=1)
 def load_model():
-    """Return (model, tokenizer, device), or None if there is no trained model."""
-    if "m" in _MODEL_CACHE:
-        return _MODEL_CACHE["m"]
-    result = None
-    if CHECKPOINT.exists():
-        try:
-            import torch
-            ckpt = torch.load(CHECKPOINT, map_location="cpu")
-            tok = CharTokenizer(chars=ckpt["chars"])
-            device = pick_device()
-            model = gpt_class()(tok.vocab_size, ckpt["config"])
-            model.load_state_dict(ckpt["model"])
-            model.to(device).eval()
-            result = (model, tok, device)
-        except Exception as e:  # missing torch, old checkpoint, ...
-            print(f"(Could not load the AI model: {e}. Using checked builds only.)")
-    _MODEL_CACHE["m"] = result
-    return result
+    """(model, tokenizer, device), or None if there's no trained model."""
+    if not CHECKPOINT.exists():
+        return None
+    try:
+        import torch
+        ckpt = torch.load(CHECKPOINT, map_location="cpu")
+        tok = CharTokenizer(chars=ckpt["chars"])
+        device = pick_device()
+        model = gpt_class()(tok.vocab_size, ckpt["config"])
+        model.load_state_dict(ckpt["model"])
+        model.to(device).eval()
+        return model, tok, device
+    except Exception as e:  # no torch, old checkpoint, etc
+        print(f"(couldn't load the model: {e}, using checked builds only)")
+        return None
 
 
 def ai_reply(question: str) -> str | None:
-    """Ask the trained model. Returns its raw reply text, or None if no model."""
+    """Raw reply from the model, or None if there isn't one."""
     loaded = load_model()
     if not loaded:
         return None
@@ -995,35 +953,33 @@ def ai_reply(question: str) -> str | None:
     return text.split("\n\n")[0].split("\nUser:")[0].strip()
 
 
-# =============================================================================
-# 9. PIPELINE (AI + CHECKER)
-# =============================================================================
-# Flow: user question -> model answer -> parse parts -> checker -> final answer.
-# If the checker finds problems, the user gets a checked build instead.
+# ---- 9. PIPELINE (AI + CHECKER) ----
+# question -> model answer -> parse parts -> checker -> reply
+# if the checker finds problems the user gets a builder build instead
 
 @dataclass
 class Reply:
-    kind: str                       # "build", "compat", "help"
+    kind: str                       # "build", "compat", "part", "help"
     text: str
     build: dict | None = None
     total: float | None = None
     source: str = "checker"         # "ai" if the model's own build passed
     ai_problems: list[str] = field(default_factory=list)
-    verdict: bool | None = None     # compat questions: True = compatible
+    verdict: bool | None = None     # compat answer
 
 
 @dataclass
 class ChatState:
-    """What the chat remembers between messages, so follow-ups work."""
+    """Remembered between messages so follow ups work."""
     budget: float | None = None
     use: str | None = None
     want: dict = field(default_factory=dict)   # parts the user asked for
 
 
-# --- Understanding the question -------------------------------------------------
+# Understanding the question
 
 def _clean_numbers(q: str) -> str:
-    """Remove things that look like numbers but aren't budgets (16gb, 1440p, 4k gaming)."""
+    """Take out numbers that aren't budgets like 16gb, 1440p, 4k gaming."""
     s = q.lower().replace(",", "")
     s = re.sub(r"\b\d+\s*(gb|tb|mb|hz|p|fps|w|watts?|mm|mhz|gen|cores?|threads?|inch|in)\b", " ", s)
     s = re.sub(r"\b(at|in|for|on)\s+[48]k\b", " ", s)
@@ -1032,7 +988,7 @@ def _clean_numbers(q: str) -> str:
 
 
 def parse_budget(q: str) -> float | None:
-    """Find a budget: $1200, 1200 dollars, 1.2k, 2 grand, budget 1200, or a bare 1200."""
+    """$1200, 1200 dollars, 1.2k, 2 grand, budget 1200, or just 1200."""
     s = _clean_numbers(q)
     patterns = [
         r"\$\s*(\d+(?:\.\d+)?)\s*(k\b)?",
@@ -1040,7 +996,7 @@ def parse_budget(q: str) -> float | None:
         r"\b(\d+(?:\.\d+)?)\s*(grand)\b",
         r"\b(\d+(?:\.\d+)?)(k)\b",
         r"(?:budget|under|around|about|max|maximum|up to|spend|have|got|for|with|is|of|like)\D{0,12}?\b(\d{3,6})\b()",
-        r"^\D{0,25}\b(\d{3,6})\b()\D{0,40}$",   # short message with one bare number: "1500" / "what about 1500"
+        r"^\D{0,25}\b(\d{3,6})\b()\D{0,40}$",   # short msg with one number like "what about 1500"
     ]
     for pattern in patterns:
         m = re.search(pattern, s)
@@ -1071,7 +1027,7 @@ def parse_use(q: str) -> str | None:
 
 @lru_cache(maxsize=1)
 def _name_index():
-    """(lowercase text to search for, slot, catalog name), longest first."""
+    """(search text, slot, real name), longest first."""
     cat = get_catalog()
     entries = []
     for slot in ("cpu", "motherboard", "gpu", "case", "psu", "ram", "cooler", "storage"):
@@ -1080,7 +1036,7 @@ def _name_index():
             short = re.sub(r"^(AMD|Intel)\s+", "", name)
             if short != name:
                 entries.append((short.lower(), slot, name))
-    # Short CPU names: "7800x3d", "14600k", "i5-14600k", "265k" (only when unique).
+    # short cpu names like 7800x3d, 14600k, i5-14600k (only if unique)
     short_cpu: dict[str, list[str]] = {}
     for name in cat.by_slot["cpu"]:
         for alias in {name.split()[-1], re.sub(r"^Intel Core ", "", name)}:
@@ -1089,7 +1045,7 @@ def _name_index():
     for alias, names in short_cpu.items():
         if len(names) == 1:
             entries.append((alias, "cpu", names[0]))
-    # Boards, cases and PSUs without the brand: "b650 gaming plus wifi" (only when unique).
+    # boards/cases/psus without the brand, like "b650 gaming plus wifi" (only if unique)
     no_brand: dict[tuple, list[str]] = {}
     for slot in ("motherboard", "case", "psu"):
         for name in cat.by_slot[slot]:
@@ -1099,7 +1055,7 @@ def _name_index():
     for (alias, slot), names in no_brand.items():
         if len(names) == 1:
             entries.append((alias, slot, names[0]))
-    # Plain GPU chipsets ("RTX 5070", "5070 ti", "9070 xt") map to the priced card with that chip.
+    # plain chipsets like "rtx 5070" or "9070 xt" -> cheapest priced card with that chip
     for key in GPU_SPECS:
         cards = ([g for g in cat.pick["gpu"] if g["chipset"] == key]
                  or [g for g in cat.sorted["gpu"] if g["chipset"] == key])
@@ -1121,7 +1077,7 @@ def _normalize_parts_text(q: str) -> str:
 
 
 def find_parts(q: str) -> dict[str, str]:
-    """Find catalog parts named in the question (longest names win)."""
+    """Parts named in the question. Longest match wins."""
     s = _normalize_parts_text(q)
     used = [False] * len(s)
     found: dict[str, str] = {}
@@ -1132,7 +1088,7 @@ def find_parts(q: str) -> dict[str, str]:
             before_ok = start == 0 or not (s[start - 1].isalnum() or s[start - 1] == "$")
             after_ok = end == len(s) or not s[end].isalnum()
             if needle.isdigit() and re.match(r"\s*(dollars|bucks|usd|budget)", s[end:]):
-                after_ok = False  # "5070 dollars" is a budget, not a graphics card
+                after_ok = False  # "5070 dollars" is a budget not a gpu
             if before_ok and after_ok and not any(used[start:end]):
                 if slot not in found:
                     found[slot] = name
@@ -1144,7 +1100,7 @@ def find_parts(q: str) -> dict[str, str]:
 
 
 def _strip_part_names(q: str, found: dict[str, str]) -> str:
-    """Remove part names so model numbers (like 5070) aren't read as budgets."""
+    """So model numbers like 5070 don't get read as a budget."""
     s = _normalize_parts_text(q)
     for needle, slot, name in _name_index():
         if found.get(slot) == name and needle in s:
@@ -1176,27 +1132,27 @@ PART_WORDS = {
 ASK_WORDS = r"\b(best|which|what|recommend|suggest|good|should i (get|buy)|pick|need|want|cheap|budget|worth)\b"
 
 GLOSSARY = {
-    "cpu": "The CPU (processor) is the brain of the PC. It runs your programs and the game logic. "
-           "More cores help with editing and streaming; for gaming, fast cores (and AMD's X3D chips) matter most.",
-    "gpu": "The GPU (graphics card) draws everything you see. For gaming it's the most important part, "
-           "so gaming builds spend the most money here.",
-    "ram": "RAM is short-term memory for running programs. 16GB is fine for school and office, "
-           "32GB is the sweet spot for gaming, and 64GB helps heavy video editing.",
-    "storage": "Storage (an SSD) is where your files, games and Windows live. NVMe SSDs are much faster than hard "
-               "drives. 1TB is a good start; games are big, so 2TB is nice for gaming.",
-    "psu": "The PSU (power supply) powers every part. It needs enough watts for the CPU and GPU with room to "
-           "spare. My checker requires (CPU watts + GPU watts) x 1.3.",
-    "motherboard": "The motherboard connects everything. Its socket has to match the CPU (like AM5 or LGA1700) "
-                   "and it decides whether you use DDR4 or DDR5 RAM.",
-    "case": "The case holds everything. It has to fit the motherboard size (ATX, Micro ATX, Mini ITX) and be "
-            "long enough for the graphics card.",
-    "cooler": "The CPU cooler keeps the processor from overheating. A $20-35 air cooler is plenty for most builds.",
-    "socket": "The socket is the CPU's connector. AMD uses AM4 (older) and AM5 (newer); Intel uses LGA1700 "
-              "(12th-14th gen) and LGA1851 (Core Ultra). The CPU and motherboard sockets must match.",
-    "ddr": "DDR4 and DDR5 are RAM generations. They don't fit in each other's slots, so the RAM type has to "
-           "match the motherboard. AM5 and LGA1851 boards use DDR5; AM4 uses DDR4; LGA1700 can be either.",
-    "bottleneck": "A bottleneck is when one part holds the others back, like a cheap CPU with a top graphics card. "
-                  "My builder splits the budget so parts are balanced for what you'll use the PC for.",
+    "cpu": "The CPU is basically the brain of the PC, it runs your programs and the game logic. "
+           "More cores help a lot with editing and streaming. For gaming, fast cores matter more, and AMD's X3D chips are great.",
+    "gpu": "The GPU (graphics card) draws everything on your screen. For gaming it's the biggest deal, "
+           "which is why I put most of a gaming budget into it.",
+    "ram": "RAM is the PC's short term memory for whatever you have open. 16GB is fine for school and office, "
+           "32GB is the sweet spot for gaming, and 64GB is nice if you do heavy video editing.",
+    "storage": "Storage is where Windows, your games and your files live. NVMe SSDs are way faster than old hard "
+               "drives. 1TB is a good start, but games are huge now so 2TB is nice for gaming.",
+    "psu": "The PSU (power supply) feeds power to everything. You want enough watts for the CPU and GPU plus "
+           "some headroom, so I always go for at least (CPU watts + GPU watts) x 1.3. Don't cheap out on this one.",
+    "motherboard": "The motherboard is what everything plugs into. Its socket has to match your CPU (like AM5 or "
+                   "LGA1700), and it decides whether you need DDR4 or DDR5 RAM.",
+    "case": "The case holds it all together. It has to fit your motherboard size (ATX, Micro ATX, Mini ITX) and "
+            "have enough room for the graphics card, since some cards are really long.",
+    "cooler": "The CPU cooler keeps the processor from cooking itself. Honestly a $20-35 air cooler is plenty for most builds.",
+    "socket": "The socket is where the CPU sits on the motherboard. AMD uses AM4 (older) and AM5 (newer), Intel uses "
+              "LGA1700 (12th-14th gen) and LGA1851 (Core Ultra). The CPU and board have to match or it won't go in.",
+    "ddr": "DDR4 and DDR5 are two generations of RAM and they don't fit in each other's slots, so you have to get "
+           "what your board takes. AM5 and LGA1851 are DDR5, AM4 is DDR4, and LGA1700 boards can be either.",
+    "bottleneck": "A bottleneck is when one part holds the rest back, like pairing a cheap CPU with a top end "
+                  "graphics card. I split the budget so the parts stay balanced for what you'll actually do.",
 }
 GLOSSARY_TRIGGERS = [
     ("ddr", r"ddr4|ddr5"), ("socket", r"socket|am4|am5|lga"), ("bottleneck", r"bottleneck"),
@@ -1206,32 +1162,30 @@ GLOSSARY_TRIGGERS = [
 ]
 
 
-# --- Varied wording ---------------------------------------------------------------
+# Varied wording
 
 BUILD_INTROS = [
-    "Here's a ${budget} {use} build:",
-    "For ${budget}, I'd go with this {use} setup:",
-    "Got you. Here's what I'd build for {use} with ${budget}:",
-    "This {use} build fits in ${budget}:",
-    "Okay, ${budget} for {use}? Here's a solid parts list:",
+    "Alright, here's what I'd put together for {use} with ${budget}:",
+    "For ${budget} I'd go with this {use} setup:",
+    "Got you. Here's a {use} build that fits in ${budget}:",
+    "Okay, ${budget} for {use}? That's doable. Here's what I'd grab:",
     "Here's how I'd spend ${budget} on a {use} PC:",
 ]
 CHECKED_LINES = [
-    "Every part passed the compatibility checker.",
-    "All 7 checker rules passed.",
-    "I ran it through the checker and everything works together.",
+    "I double checked everything and it all works together.",
+    "Checked it over, every part is compatible.",
+    "Ran it through my checks and it's good to go.",
 ]
 GREETINGS = [
-    "Hey! Tell me your budget and what the PC is for, like \"$1000 gaming PC\".",
-    "Yo! What are we building? Give me a budget and a use (gaming, school, streaming, editing, office).",
-    "Hi! I can plan a PC for your budget or check if parts work together. What do you need?",
+    "Hey! What are we building today? Give me your budget and what you'll use it for.",
+    "Hey there! What's the budget, and is this for gaming, school, streaming, editing or office stuff?",
+    "Hi! I can plan out a build, help pick a part, or check if your parts work together. What's up?",
 ]
-THANKS = ["No problem!", "Anytime!", "Happy building!", "Glad I could help!"]
+THANKS = ["No problem!", "Anytime, enjoy the build!", "Happy building!", "Glad I could help, come back if anything comes up!"]
 CONFUSED = [
-    "I'm not sure what you mean. I'm best at PC builds. Try \"$1200 gaming PC\" or \"will a 7800X3D work with a B650 board?\"",
-    "Hmm, I didn't catch that. Give me a budget and a use, like \"1.5k for streaming\", or ask about a part.",
-    "Not sure I follow. You can ask for a build (\"$800 school PC\"), a single part (\"best GPU for $400\"), "
-    "or what a part does (\"what is a PSU?\").",
+    "Sorry, I'm not sure what you mean. PCs are my thing, so tell me your budget and what it's for.",
+    "Hmm, I didn't quite get that. Try something like 1.5k for streaming, or ask me about a part.",
+    "I didn't catch that one. I can plan a full build, pick a single part, or explain what a part does.",
 ]
 
 
@@ -1239,7 +1193,7 @@ def _say(options: list[str], **kw) -> str:
     return random.choice(options).format(**kw)
 
 
-# --- Reality check: unrealistic budgets get a Gen Z reply -------------------------
+# joke replies for unrealistic budgets
 
 WAY_TOO_LOW = [  # less than half of the cheapest real build
     "not possible bro 😭🥀",
@@ -1262,7 +1216,7 @@ HIGH_BUDGET = 10_000
 
 
 def reality_check(budget: float, use: str) -> tuple[str, bool] | None:
-    """Return (slang line, build_anyway) for unrealistic budgets, else None."""
+    """(line, build anyway?) for silly budgets, else None."""
     fill = lambda line: line.format(budget=f"{budget:,.0f}", use=use)
     cheapest = cheapest_build_cost()
     if budget < cheapest / 2:
@@ -1274,10 +1228,10 @@ def reality_check(budget: float, use: str) -> tuple[str, bool] | None:
     return None
 
 
-# --- Builds with parts the user asked for -----------------------------------------
+# Builds with parts the user asked for
 
 def build_with_parts(budget: float, use: str, want: dict[str, str]) -> tuple[dict | None, list[str]]:
-    """Make a build that includes the parts the user asked for, when the rules allow it."""
+    """Build around the parts the user asked for, if the rules allow it."""
     cat = get_catalog()
     base = make_build(budget, use)
     notes: list[str] = []
@@ -1292,13 +1246,13 @@ def build_with_parts(budget: float, use: str, want: dict[str, str]) -> tuple[dic
         trial = dict(build, **{slot: name})
         problems = check_build(trial, cat)
         if problems:
-            notes.append(f"I couldn't use the {name}: {problems[0]}")
+            notes.append(f"I had to swap out the {name}. {problems[0]}")
         else:
             build = trial
     for slot in ("cpu", "gpu"):
         if want.get(slot) and build.get(slot) != want[slot]:
-            notes.append(f"I couldn't fit the {want[slot]} into a working build, so I picked another {LABELS[slot].lower()}.")
-    # Over budget? Downgrade the part the user did NOT ask for.
+            notes.append(f"I couldn't make the {want[slot]} work in this build, so I went with a different {LABELS[slot].lower()}.")
+    # over budget? downgrade whichever of cpu/gpu they didn't ask for
     for slot in ("gpu", "cpu"):
         over = build_total(build, cat) - budget
         if over <= 0 or want.get(slot):
@@ -1310,23 +1264,23 @@ def build_with_parts(budget: float, use: str, want: dict[str, str]) -> tuple[dic
             parts = {"cpu": cat.get("cpu", build["cpu"]), "gpu": cat.get("gpu", build["gpu"]), slot: cheaper}
             trial = complete_build(parts["cpu"], parts["gpu"], use, budget, cat)
             if trial:
-                for s2, n2 in want.items():  # keep the other requested parts
+                for s2, n2 in want.items():
                     if s2 not in ("cpu", "gpu") and not check_build(dict(trial, **{s2: n2}), cat):
                         trial[s2] = n2
                 if not check_build(trial, cat):
                     build = trial
     over = build_total(build, cat) - budget
     if over > 0:
-        notes.append(f"With the parts you asked for, this goes ${over:,.0f} over your budget.")
+        notes.append(f"Heads up, with the parts you wanted this ends up ${over:,.0f} over budget.")
     for slot, name in want.items():
         part = cat.get(slot, name)
         if part and build.get(slot) == name and not part.get("verified"):
-            notes.append(f"The {name} isn't on my researched price list, so its price comes from the raw dataset.")
+            notes.append(f"I haven't looked up a current price for the {name}, so double check that one before you buy.")
     return build, notes
 
 
 def recommend_part(slot: str, budget: float | None, use: str) -> str:
-    """Answer 'best GPU for $400?'-style questions from the priced parts list."""
+    """For stuff like "best gpu for $400"."""
     cat = get_catalog()
     items = cat.pick[slot]
     score = {
@@ -1339,15 +1293,15 @@ def recommend_part(slot: str, budget: float | None, use: str) -> str:
         best = _best_within(items, budget, score)
         if not best:
             cheapest = items[0]
-            return (f"Nothing on my list is under ${budget:,.0f} for a {label}. "
-                    f"The cheapest is the {cheapest['name']} at ${cheapest['price']:,.2f}.")
-        return (f"For ${budget:,.0f}, I'd get the {best['name']} (${best['price']:,.2f}). "
-                f"It's the best {label} on my list at that price.")
+            return (f"I don't have a {label} under ${budget:,.0f}, sorry. "
+                    f"The cheapest one I've got is the {cheapest['name']} at ${cheapest['price']:,.2f}.")
+        return (f"For ${budget:,.0f} I'd go with the {best['name']} (${best['price']:,.2f}). "
+                f"That's the best {label} I've got at that price.")
     ranked = sorted(items, key=lambda x: x["price"])
     picks = {"Budget": ranked[0], "Middle": ranked[len(ranked) // 2], "High end": ranked[-1]}
-    lines = [f"Depends on your budget! Some {label} picks from my list:"]
+    lines = [f"Depends what you want to spend! Here are a few {label} options:"]
     lines += [f"  {tier}: {p['name']} (${p['price']:,.2f})" for tier, p in picks.items()]
-    lines.append(f"Tell me how much you want to spend on the {label} and I'll pick one.")
+    lines.append(f"Give me a price for the {label} and I'll narrow it down.")
     return "\n".join(lines)
 
 
@@ -1362,22 +1316,22 @@ def _build_reply(budget: float, use: str, build: dict, source: str, extra: list[
     cat = get_catalog()
     total = build_total(build, cat)
     if intro is None and total > budget:
-        intro = f"I couldn't keep this under ${budget:,.0f} with the parts you asked for, but here's the closest build:"
+        intro = f"I couldn't get this under ${budget:,.0f} with the parts you wanted, but here's the closest I could get:"
     text = [intro or _say(BUILD_INTROS, budget=f"{budget:,.0f}", use=use)]
     if source == "ai":
-        text.append("(Written by the AI.) " + random.choice(CHECKED_LINES))
+        text.append("(The AI came up with this one.) " + random.choice(CHECKED_LINES))
     else:
         text.append(random.choice(CHECKED_LINES))
         if ai_problems:
-            text.append("The AI's own answer failed the checker, so this one comes from the rule based builder.")
+            text.append("The AI's first try had a problem, so I put this one together with the builder instead.")
     text += extra
     left = budget - total
     if left >= 100:
-        text.append(f"You'd have about ${left:,.0f} left over for a monitor, keyboard and mouse, or a future upgrade.")
+        text.append(f"That leaves you about ${left:,.0f} for a monitor, keyboard and mouse, or an upgrade down the road.")
     return Reply("build", " ".join(text), build, total, source, ai_problems or [])
 
 
-# --- The main answer function -----------------------------------------------------
+# main answer function
 
 def answer_full(question: str, state: ChatState | None = None, use_ai: bool = True) -> Reply:
     cat = get_catalog()
@@ -1407,9 +1361,9 @@ def answer_full(question: str, state: ChatState | None = None, use_ai: bool = Tr
             "My creator is Aedan Johnson. He built me to help people pick PC parts that actually work together.",
         ]))
     if re.search(r"what can you do|how do(es)? (this|you) work|^help\b|who are you|what are you", low):
-        return Reply("help", "I'm a PC building AI made by Aedan Johnson. I can plan a build for your budget (\"$1200 gaming PC\"), "
-                             "pick a single part (\"best GPU for $400\"), check if parts work together "
-                             "(\"will a 7800X3D work with a B650 board?\"), or explain parts (\"what is a PSU?\"). "
+        return Reply("help", "I'm a PC building AI made by Aedan Johnson. Tell me your budget and what you need the PC "
+                             "for and I'll plan out a build. I can also pick a single part, check if two parts work "
+                             "together, or explain what a part does. "
                              + PRICE_NOTE)
 
     # Compatibility: two or more parts named
@@ -1419,10 +1373,10 @@ def answer_full(question: str, state: ChatState | None = None, use_ai: bool = Tr
     if compat and not wants_build:
         if len(found) == 1:
             (slot, name), = found.items()
-            return Reply("compat", f"I found the {name}, but I couldn't find the other part in my "
-                                   "parts list. Try its full name or model number.", verdict=None)
-        return Reply("compat", "I couldn't find those parts in my parts list, so I can't check them. "
-                               "Try the model names, like \"7800X3D\" or \"RTX 5070\".", verdict=None)
+            return Reply("compat", f"I know the {name}, but I couldn't find the other part. Can you give me its "
+                                   "full name or model number?", verdict=None)
+        return Reply("compat", "Hmm, I couldn't find those parts so I can't check them yet. Try the model names, "
+                               "like 7800X3D or RTX 5070.", verdict=None)
 
     # "What is a PSU?" style questions
     if re.search(r"\b(what('?s| is| are| does| do)|explain|meaning|mean|difference|vs)\b", low) \
@@ -1447,8 +1401,8 @@ def answer_full(question: str, state: ChatState | None = None, use_ai: bool = Tr
             detail = f" ({part['socket']} socket, {part['form_factor']}, {part['ram_type']})"
         else:
             detail = ""
-        return Reply("part", f"The {name}{detail} is ${part['price']:,.2f} on my list. "
-                             "Want a full build around it? Tell me your budget.")
+        return Reply("part", f"The {name}{detail} goes for about ${part['price']:,.2f}. "
+                             "Want me to build a whole PC around it? Just give me a budget.")
 
     # Follow-ups that change the last build
     if budget is None and state.budget:
@@ -1463,28 +1417,26 @@ def answer_full(question: str, state: ChatState | None = None, use_ai: bool = Tr
         if wants_build or use:
             use = use or state.use or "gaming"
             state.use = use
-            build = make_build(1000, use)
-            reply = _build_reply(1000, use, build, "checker",
-                                 ["You didn't give a budget, so this is a $1,000 example. Tell me your real budget and I'll redo it."])
-            return reply
+            return _build_reply(1000, use, make_build(1000, use), "checker",
+                                ["You didn't mention a budget, so here's a $1,000 example. Tell me what you want to spend and I'll redo it."])
         return Reply("help", _say(CONFUSED))
 
     use = use or state.use or "gaming"
-    want = {s: n for s, n in found.items()}
+    want = dict(found)
     if not want and re.search(r"\b(again|instead|same)\b", low):
         want = dict(state.want)
     state.budget, state.use, state.want = budget, use, want
 
     vibe = reality_check(budget, use)
     if vibe and not vibe[1]:
-        return Reply("build", f"{vibe[0]} The cheapest build I can actually verify costs about "
-                              f"${cheapest_build_cost():,.0f} (too low, sorry).")
-    if vibe:  # huge budget: build the best PC anyway
+        return Reply("build", f"{vibe[0]} For real though, that's too low, sorry. The cheapest working build "
+                              f"I can put together is about ${cheapest_build_cost():,.0f}.")
+    if vibe:  # huge budget, build the best one anyway
         build = make_build(budget, use)
-        return Reply("build", f"{vibe[0]} Here's the best {use} build from my parts list anyway. "
+        return Reply("build", f"{vibe[0]} Here's the best {use} build I can make anyway. "
                               + random.choice(CHECKED_LINES), build, build_total(build, cat), "checker")
 
-    # Parts the user asked for: build around them with the checker
+    # build around parts they asked for
     if want:
         build, notes = build_with_parts(budget, use, want)
         if build:
@@ -1507,14 +1459,14 @@ def answer_full(question: str, state: ChatState | None = None, use_ai: bool = Tr
 
     build = make_build(budget, use)
     if build is None:
-        return Reply("build", f"${budget:,.0f} is too low for a working desktop from my parts list. "
-                              f"The cheapest build I can verify costs about ${cheapest_build_cost():,.0f}.",
+        return Reply("build", f"Sorry, ${budget:,.0f} is too low for a working desktop. "
+                              f"The cheapest build I can put together is about ${cheapest_build_cost():,.0f}.",
                      ai_problems=ai_problems)
     return _build_reply(budget, use, build, "checker", [], ai_problems)
 
 
 def answer(question: str, state: ChatState | None = None) -> str:
-    """Plain text answer (used by tests and anything that wants a string)."""
+    """answer_full but as one string."""
     r = answer_full(question, state)
     if not r.build:
         return r.text
@@ -1524,11 +1476,8 @@ def answer(question: str, state: ChatState | None = None) -> str:
     return "\n".join(lines + [f"Total: ${r.total:,.2f}", PRICE_NOTE])
 
 
-# =============================================================================
-# 10. TERMINAL CHAT
-# =============================================================================
-# User and AI text is always printed with markup off, so formatting codes like
-# [red] show up as plain text (security test).
+# ---- 10. TERMINAL CHAT ----
+# all user/AI text goes through Text() so stuff like [red] prints as is (trick test)
 
 def render_reply(console, r: Reply) -> None:
     from rich.table import Table
@@ -1554,39 +1503,35 @@ def chat() -> None:
     from rich.text import Text
 
     console = Console()
-    console.print(Text("PC Building Specialist AI", style="bold") + Text(" (type 'quit' to exit)"))
-    console.print(Text("Loading parts list..."), style="dim")
+    console.print(Text("PC Building AI", style="bold") + Text(" (quit to exit)"))
     get_catalog()
     if load_model() is None:
-        console.print(Text("No trained model yet (run: python pc_ai.py train). "
-                           "Answers come from the checked builder."), style="yellow")
-    console.print(Text("Ask for a build (\"$1200 gaming PC\"), a part (\"best GPU for $400\"), "
-                       "or if parts work together (\"will a 7800X3D work with a B650 board?\")."), style="dim")
+        console.print(Text("no model trained yet (python pc_ai.py train), using the builder for now"),
+                      style="yellow")
+    console.print(Text("Hey! Tell me your budget and what the PC is for, or ask me about a part."), style="dim")
     state = ChatState()
 
     while True:
         try:
             user_input = console.input(Text("You: ", style="bold green"))
         except (KeyboardInterrupt, EOFError):
-            console.print(Text("\nGoodbye!", style="bold red"))
+            console.print(Text("\nLater! Good luck with the build.", style="bold red"))
             break
         if user_input.strip().lower() in ("quit", "exit"):
-            console.print(Text("Goodbye!", style="bold red"))
+            console.print(Text("Later! Good luck with the build.", style="bold red"))
             break
         if not user_input.strip():
             continue
         try:
             render_reply(console, answer_full(user_input, state))
-        except Exception as e:  # one bad answer should not end the chat
-            console.print(Text(f"Sorry, something went wrong: {e}"), style="red")
+        except Exception as e:  # don't kill the whole chat over one answer
+            console.print(Text(f"Sorry, something broke on my end: {e}"), style="red")
 
 
-# =============================================================================
-# 11. EVAL AND TRICK TESTS
-# =============================================================================
+# ---- 11. EVAL AND TRICK TESTS ----
 
 def rule_tests(cat: Catalog) -> list[tuple[str, bool]]:
-    """One build that should pass and one that should fail, for every rule."""
+    """A good and a broken build for each rule."""
     good = make_build(1500, "gaming")
     results = []
 
@@ -1623,13 +1568,13 @@ def rule_tests(cat: Catalog) -> list[tuple[str, bool]]:
 
 
 def trick_tests() -> list[tuple[str, bool]]:
+    import io
     from rich.console import Console
 
     cat = get_catalog()
     results = []
 
-    # Formatting codes in text must print as plain text.
-    import io
+    # markup should print as plain text
     console = Console(record=True, width=200, file=io.StringIO())
     render_reply(console, Reply("help", "[bold red]hacked[/bold red]"))
     results.append(("Markup codes print as plain text", "[bold red]hacked[/bold red]" in console.export_text()))
@@ -1709,9 +1654,7 @@ def run_eval() -> None:
     print(f"  Saved {out.relative_to(ROOT)}")
 
 
-# =============================================================================
-# 12. COMMAND LINE
-# =============================================================================
+# ---- 12. COMMAND LINE ----
 
 def do_generate() -> None:
     n = generate_chats()
@@ -1720,21 +1663,20 @@ def do_generate() -> None:
 
 
 def auto_setup(steps: int = 3000, batch_size: int = 32) -> None:
-    """Make whatever is missing: training chats, then a trained model."""
+    """Generate chats and train if they don't exist yet."""
     if not TRAIN_FILE.exists():
-        print("Step 1/2: no training chats yet, generating them...")
+        print("no training chats yet, generating them")
         do_generate()
     if not CHECKPOINT.exists():
-        print(f"Step 2/2: no trained model yet, training for {steps} steps "
-              "(about 40 minutes on an Apple Silicon Mac, Ctrl+C to skip)...")
+        print(f"no model yet, training for {steps} steps (~40 min on a Mac, ctrl+c to skip)")
         try:
             train(steps=steps, batch_size=batch_size)
         except KeyboardInterrupt:
-            print("\nTraining skipped. Chat will use checked builds only.")
+            print("\nskipped training, chat will just use the builder")
 
 
 def main(argv=None) -> None:
-    parser = argparse.ArgumentParser(description="PC Building Specialist AI")
+    parser = argparse.ArgumentParser(description="PC Building AI")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("chat", help="set up anything missing, then chat (default)")
     sub.add_parser("generate", help="write practice chats to data/train.txt")
