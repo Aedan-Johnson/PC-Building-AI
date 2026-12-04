@@ -4,16 +4,16 @@ My Self-Directed Passion Project (12th grade). It's an AI chatbot that helps you
 
 I built the AI myself, from scratch, in Python. No ChatGPT and no pretrained models. Since a model this small is going to mess up sometimes, there's also a checker that runs every build through 7 rules before you ever see it. The AI does the talking. The checker makes sure it's right.
 
-**Made by:** Aedan Johnson (solo)
+**Made by:** Aedan Johnson
 **Plan:** [`data/project-plan.pdf`](data/project-plan.pdf) · **Sources:** [`data/bibliography.md`](data/bibliography.md)
 
-> Heads up: prices are from mid-2025, not live. They won't match what parts cost today. More on that in [Data and prices](#data-and-prices).
+> Disclaimer: prices are from mid-2025, not live. They won't match what parts cost today. More on that in [Data and prices](#data-and-prices).
 
 ## Why I made this
 
 I build PCs and run a homelab, so I'm usually the one people ask when they want a computer. The hard part for most people isn't the money, it's knowing what actually works together. One wrong socket or a case that's too small and the build is stuck.
 
-I also want to go into cybersecurity, networking and AI. Everybody uses AI chatbots now, but I wanted to know how one actually works, so I built one. The checker and the trick tests are my cybersecurity angle: I tried to break my own bot and made sure it couldn't be talked into a bad answer.
+I also want to go into cybersecurity, networking and artifical intelligence. Everybody uses AI chatbots now, but I wanted to know how one actually works, so I built one. The checker and the trick tests are my cybersecurity angle: I tried to break my own bot and made sure it couldn't be talked into a bad answer.
 
 ## Try it
 
