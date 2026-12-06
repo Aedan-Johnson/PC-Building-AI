@@ -33,14 +33,20 @@ import pandas as pd
 
 # ---- 1. PATHS AND SETTINGS ----
 
-ROOT = Path(__file__).resolve().parent
-DATA_DIR = ROOT / "data"
+# in the packaged app (PyInstaller) the bundled files are read only,
+# so anything the app writes goes in ~/PC-Building-AI instead
+FROZEN = getattr(sys, "frozen", False)
+APP_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+ROOT = Path.home() / "PC-Building-AI" if FROZEN else APP_DIR
+
+DATA_DIR = APP_DIR / "data"
 PARTS_DIR = DATA_DIR / "parts"
-TRAIN_FILE = DATA_DIR / "train.txt"
-CHECKPOINT = ROOT / "checkpoints" / "model.pt"
-RESULTS_DIR = ROOT / "results"
-EVAL_FILE = ROOT / "tests" / "eval_questions.csv"
 PRICE_FILE = DATA_DIR / "price_overrides.csv"
+EVAL_FILE = APP_DIR / "tests" / "eval_questions.csv"
+TRAIN_FILE = ROOT / "data" / "train.txt"
+CHECKPOINT = ROOT / "checkpoints" / "model.pt"
+RELEASE_MODEL = APP_DIR / "release" / "model.pt"   # trained model that ships with the repo
+RESULTS_DIR = ROOT / "results"
 
 PRICE_NOTE = ("Prices are from summer 2025 (US) since they were stable then. RAM and SSDs "
               "cost a lot more now because of the 2025-26 memory shortage.")
@@ -708,6 +714,7 @@ def generate_chats(seed: int = 0) -> int:
         chats.append(f"User: {q}\nBot: {reply}")
 
     rng.shuffle(chats)
+    TRAIN_FILE.parent.mkdir(parents=True, exist_ok=True)
     TRAIN_FILE.write_text("\n\n".join(chats) + "\n\n", encoding="utf-8")
     return len(chats)
 
@@ -904,7 +911,7 @@ def save_loss_chart(history) -> None:
     import matplotlib.pyplot as plt
 
     steps, tr, va = zip(*history)
-    RESULTS_DIR.mkdir(exist_ok=True)
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     fig, ax = plt.subplots(figsize=(7, 4))
     ax.plot(steps, tr, label="train loss")
     ax.plot(steps, va, label="validation loss")
@@ -918,14 +925,23 @@ def save_loss_chart(history) -> None:
     print(f"Saved {(RESULTS_DIR / 'loss_chart.png').relative_to(ROOT)}")
 
 
+def model_file() -> Path | None:
+    """My own trained checkpoint if there is one, otherwise the one in release/."""
+    for path in (CHECKPOINT, RELEASE_MODEL):
+        if path.exists():
+            return path
+    return None
+
+
 @lru_cache(maxsize=1)
 def load_model():
     """(model, tokenizer, device), or None if there's no trained model."""
-    if not CHECKPOINT.exists():
+    path = model_file()
+    if path is None:
         return None
     try:
         import torch
-        ckpt = torch.load(CHECKPOINT, map_location="cpu")
+        ckpt = torch.load(path, map_location="cpu")
         tok = CharTokenizer(chars=ckpt["chars"])
         device = pick_device()
         model = gpt_class()(tok.vocab_size, ckpt["config"])
@@ -1506,8 +1522,9 @@ def chat() -> None:
     console.print(Text("PC Building AI", style="bold") + Text(" (quit to exit)"))
     get_catalog()
     if load_model() is None:
-        console.print(Text("no model trained yet (python pc_ai.py train), using the builder for now"),
-                      style="yellow")
+        msg = ("this download doesn't have the AI model, using the builder for now" if FROZEN
+               else "no model trained yet (python pc_ai.py train), using the builder for now")
+        console.print(Text(msg), style="yellow")
     console.print(Text("Hey! Tell me your budget and what the PC is for, or ask me about a part."), style="dim")
     state = ChatState()
 
@@ -1638,7 +1655,7 @@ def run_eval() -> None:
     for name, ok in tt:
         print(f"  {'PASS' if ok else 'FAIL'}  {name}")
 
-    RESULTS_DIR.mkdir(exist_ok=True)
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     out = RESULTS_DIR / "eval_results.csv"
     with open(out, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
@@ -1663,11 +1680,13 @@ def do_generate() -> None:
 
 
 def auto_setup(steps: int = 3000, batch_size: int = 32) -> None:
-    """Generate chats and train if they don't exist yet."""
+    """Generate chats and train if there's no model yet."""
+    if model_file() is not None:
+        return
     if not TRAIN_FILE.exists():
         print("no training chats yet, generating them")
         do_generate()
-    if not CHECKPOINT.exists():
+    if model_file() is None:
         print(f"no model yet, training for {steps} steps (~40 min on a Mac, ctrl+c to skip)")
         try:
             train(steps=steps, batch_size=batch_size)
@@ -1700,7 +1719,8 @@ def main(argv=None) -> None:
         run_eval()
         chat()
     else:
-        auto_setup()
+        if not FROZEN:  # the packaged app already has its model, so just chat
+            auto_setup()
         chat()
 
 

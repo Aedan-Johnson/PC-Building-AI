@@ -21,3 +21,7 @@ data/train.txt
 
 # Local tool settings
 .claude/
+
+# PyInstaller output
+build/
+dist/
