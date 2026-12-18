@@ -147,6 +147,9 @@ BOX_COOLER_CPUS = {
 # free "parts" for builds that use what already comes with the cpu
 IGPU = "Integrated graphics (built into the CPU)"
 STOCK_COOLER = "Stock cooler (comes with the CPU)"
+OWN_GPU = "Your graphics card (you already have it)"
+OWN_GPU_SIZE = (320, 320)   # (watts, mm) I plan for when they don't say which card they have
+CASE_COLORS = ("White", "Black")   # colors people can ask for. the case gets a "(White)" version
 
 # case type -> (board sizes it fits, max gpu length in mm)
 # the dataset doesn't have gpu clearance so these are my safe guesses per case type
@@ -157,6 +160,7 @@ CASE_SPECS = {
     "MicroATX Mid Tower": ({"Micro ATX", "Mini ITX"}, 330),
     "MicroATX Mini Tower": ({"Micro ATX", "Mini ITX"}, 300),
     "Mini ITX Tower": ({"Mini ITX"}, 300),
+    "Mini ITX Desktop": ({"Mini ITX"}, 300),
 }
 BOARD_FORM_FACTORS = {"EATX", "ATX", "Micro ATX", "Mini ITX"}
 BOARD_BRANDS = ("Asus", "MSI", "Gigabyte", "ASRock")
@@ -240,7 +244,7 @@ class Catalog:
         return self.by_slot.get(slot, {}).get(name) if name else None
 
     def count(self) -> dict[str, int]:
-        return {s: len(d) for s, d in self.by_slot.items()}
+        return {s: len(rows) for s, rows in self.sorted.items()}
 
 
 def build_catalog(parts: dict[str, pd.DataFrame] | None = None) -> Catalog:
@@ -299,11 +303,16 @@ def build_catalog(parts: dict[str, pd.DataFrame] | None = None) -> Catalog:
         add("gpu", dict(name=name, price=price, chipset=key, length=length, power=power, perf=perf,
                         vram=int(memory or 0), pro=key in PRO_GPUS, nvidia=key.startswith("RTX")))
 
+    case_colors: dict[str, set] = {}   # same case in different colors shows up as separate rows
     for name, price, r in rows("cases"):
         spec = CASE_SPECS.get(r["type"])
         if spec:
             add("case", dict(name=name, price=price, type=r["type"],
                              fits=spec[0], max_gpu=spec[1]))
+            if isinstance(r["color"], str):
+                case_colors.setdefault(name, set()).add(r["color"].split(" / ")[0])
+    for name, case in by_slot["case"].items():
+        case["colors"] = case_colors.get(name, set())
 
     for name, price, r in rows("psus"):
         watts = _num(r["wattage"])
@@ -330,6 +339,15 @@ def build_catalog(parts: dict[str, pd.DataFrame] | None = None) -> Catalog:
     by_slot["gpu"][IGPU] = dict(name=IGPU, price=0.0, chipset="Integrated", length=0, power=0, perf=15,
                                 vram=0, pro=False, nvidia=False, builtin=True, verified=True)
     by_slot["cooler"][STOCK_COOLER] = dict(name=STOCK_COOLER, price=0.0, builtin=True, verified=True)
+    power, length = OWN_GPU_SIZE
+    by_slot["gpu"][OWN_GPU] = dict(name=OWN_GPU, price=0.0, chipset="Yours", length=length, power=power,
+                                   perf=0, vram=0, pro=False, nvidia=False, builtin=True, verified=True, own=True)
+    # "Corsair 4000D Airflow (White)" for when someone asks for a color
+    for case in [c for c in by_slot["case"].values() if c.get("verified")]:
+        for color in CASE_COLORS:
+            if color in case["colors"]:
+                name = f"{case['name']} ({color})"
+                by_slot["case"][name] = dict(case, name=name, colors={color}, base=case["name"], builtin=True)
     return Catalog(by_slot)
 
 
@@ -454,9 +472,9 @@ def check_builtin_parts(build, parts: Catalog) -> list[str]:
     return problems
 
 
-def check_spend(build, parts: Catalog, budget: float, use: str) -> list[str]:
+def check_spend(build, parts: Catalog, budget: float, use: str, prefs: Prefs | None = None) -> list[str]:
     """Rule 9: The build actually uses the budget (for the AI's builds, compared to the builder)."""
-    target = make_build(budget, use)
+    target = make_build(budget, use, prefs)
     if not target:
         return []
     total, best = build_total(build, parts), build_total(target, parts)
@@ -524,6 +542,47 @@ def _tier(tiers, budget) -> int:
     return [size for at_least, size in tiers if budget >= at_least][-1]
 
 
+@dataclass(frozen=True)
+class Prefs:
+    """What the user asked for besides budget and use. Frozen so make_build can cache on it."""
+    cpu_brand: str | None = None    # "AMD" or "Intel"
+    gpu_brand: str | None = None    # "NVIDIA", "AMD" or "Intel"
+    size: str | None = None         # "Mini ITX" or "Micro ATX"
+    color: str | None = None        # "White" or "Black" (the case)
+    ram_gb: int | None = None
+    storage_gb: int | None = None
+    gpu: str | None = None          # "none" = built in graphics, or the name of the card they already have
+
+    def merged(self, newer: Prefs) -> Prefs:
+        """Newer asks win, the rest stays."""
+        return Prefs(**{k: v if v is not None else getattr(self, k) for k, v in vars(newer).items()})
+
+    def without(self, key: str) -> Prefs:
+        return Prefs(**dict(vars(self), **{key: None}))
+
+    def __bool__(self) -> bool:
+        return any(v is not None for v in vars(self).values())
+
+
+NO_PREFS = Prefs()
+GPU_BRAND_PREFIX = {"NVIDIA": ("RTX", "GTX"), "AMD": ("RX",), "Intel": ("Arc",)}
+
+
+def cpu_pool(cat: Catalog, prefs: Prefs) -> list[dict]:
+    return [c for c in cat.pick["cpu"] if not prefs.cpu_brand or c["name"].startswith(prefs.cpu_brand)]
+
+
+def own_gpu_part(cat: Catalog, card: str) -> dict:
+    """A free stand in for the card they already have, sized like the real one so the PSU and case still fit."""
+    if card == OWN_GPU or not cat.get("gpu", card):
+        return cat.get("gpu", OWN_GPU)
+    name = f"Your {card} (you already have it)"
+    if name not in cat.by_slot["gpu"]:
+        cat.by_slot["gpu"][name] = dict(cat.get("gpu", card), name=name, price=0.0, builtin=True,
+                                        verified=True, own=True, card=card)
+    return cat.by_slot["gpu"][name]
+
+
 def cpu_score(cpu, use) -> float:
     if use == "gaming":
         return cpu["boost"] * min(cpu["cores"], 8) * (1.25 if "X3D" in cpu["name"] else 1)
@@ -537,9 +596,12 @@ def gpu_score(gpu, use):
     return gpu["perf"]
 
 
-def gpu_pool(cat: Catalog, use: str) -> list[dict]:
+def gpu_pool(cat: Catalog, use: str, prefs: Prefs = NO_PREFS) -> list[dict]:
     """Workstation cards only make sense for AI, for games a 5090 is just as fast for way less."""
-    return [g for g in cat.pick["gpu"] if use == "ai" or not g.get("pro")]
+    if prefs.gpu and prefs.gpu != "none":
+        return [own_gpu_part(cat, prefs.gpu)]
+    brand = GPU_BRAND_PREFIX.get(prefs.gpu_brand or "", ("",))
+    return [g for g in cat.pick["gpu"] if (use == "ai" or not g.get("pro")) and g["chipset"].startswith(brand)]
 
 
 def _best_within(items, limit, score):
@@ -563,17 +625,40 @@ def _cheapest(items, ok, min_price=0.0):
     return fallback
 
 
-def complete_build(cpu, gpu, use, budget, cat: Catalog) -> dict | None:
+def _size_wanted(sizes: list[int], want: int, exact: bool) -> list[int]:
+    """Sizes to try, best first. Asked for a size: the smallest one that's at least that, then smaller.
+    Otherwise the biggest one up to what the budget tier says."""
+    if exact:
+        up = [x for x in sorted(sizes) if x >= want][:1]
+        return up + sorted((x for x in sizes if x < want), reverse=True)
+    return sorted((x for x in sizes if x <= want), reverse=True)
+
+
+def case_wanted(case: dict, prefs: Prefs) -> bool:
+    """Size and color they asked for. A small build needs a small case, not just a small board."""
+    if prefs.size == "Mini ITX" and case["fits"] != {"Mini ITX"}:
+        return False
+    if prefs.size == "Micro ATX" and "ATX" in case["fits"]:
+        return False
+    return not prefs.color or prefs.color in case["colors"]
+
+
+def case_ok(case: dict, board: dict, gpu: dict, prefs: Prefs) -> bool:
+    return board["form_factor"] in case["fits"] and gpu["length"] <= case["max_gpu"] and case_wanted(case, prefs)
+
+
+def complete_build(cpu, gpu, use, budget, cat: Catalog, prefs: Prefs = NO_PREFS) -> dict | None:
     """Fill in the rest of the build around this cpu and gpu. Bigger budget = better everything else."""
     group = TIER_GROUP.get(use, "gaming")
+    sizes = (prefs.size,) if prefs.size else ("ATX", "Micro ATX")
     boards = [b for b in cat.boards_by_socket.get(cpu["socket"], [])
-              if b["form_factor"] in ("ATX", "Micro ATX") and b["name"].startswith(BOARD_BRANDS)]
+              if b["form_factor"] in sizes and b["name"].startswith(BOARD_BRANDS)]
     board_target = min(0.07 * budget, 250 if budget < 3500 else 500)
 
-    # biggest RAM kit for this budget that some board can hold, otherwise step down
-    want_gb = _tier(RAM_TIERS[group], budget)
+    # biggest RAM kit for this budget (or the size they asked for) that some board can hold
+    want_gb = prefs.ram_gb or _tier(RAM_TIERS[group], budget)
     mb = ram = None
-    for gb in sorted({r["gb"] for r in cat.pick["ram"] if r["gb"] <= want_gb}, reverse=True):
+    for gb in _size_wanted({r["gb"] for r in cat.pick["ram"]}, want_gb, bool(prefs.ram_gb)):
         kits = [r for r in cat.pick["ram"] if r["gb"] == gb]
         fits = lambda b: any(k["ram_type"] == b["ram_type"] and k["sticks"] <= b["slots"]
                              and gb <= b["max_mem"] for k in kits)
@@ -586,11 +671,11 @@ def complete_build(cpu, gpu, use, budget, cat: Catalog) -> dict | None:
     if not mb or not ram:
         return None
 
-    want_ssd = _tier(SSD_TIERS["editing" if group == "ai" else group], budget)
-    sizes = sorted({s["gb"] for s in cat.pick["storage"] if s["gb"] <= want_ssd}, reverse=True)
-    if not sizes:
+    want_ssd = prefs.storage_gb or _tier(SSD_TIERS["editing" if group == "ai" else group], budget)
+    ssd_sizes = _size_wanted({s["gb"] for s in cat.pick["storage"]}, want_ssd, bool(prefs.storage_gb))
+    if not ssd_sizes:
         return None
-    ssd = _cheapest(cat.pick["storage"], lambda s: s["gb"] == sizes[0])
+    ssd = _cheapest(cat.pick["storage"], lambda s: s["gb"] == ssd_sizes[0])
 
     if cpu.get("box_cooler") and budget < STOCK_COOLER_UNDER:
         cooler = cat.get("cooler", STOCK_COOLER)
@@ -603,61 +688,71 @@ def complete_build(cpu, gpu, use, budget, cat: Catalog) -> dict | None:
     good = {"gold", "platinum", "titanium"} if budget >= 1200 else {"bronze", "silver", "gold", "platinum", "titanium"}
     psu = _cheapest(cat.pick["psu"], lambda p: p["wattage"] >= need and p["efficiency"] in good
                                           and p["name"].startswith(PSU_BRANDS), min(max(45, 0.02 * budget), 300))
-    case = _cheapest(cat.pick["case"],
-                     lambda c: mb["form_factor"] in c["fits"] and gpu["length"] <= c["max_gpu"],
+    case = _cheapest(cat.pick["case"], lambda c: case_ok(c, mb, gpu, prefs),
                      0 if budget < 700 else min(max(45, 0.04 * budget), 250))
     if not psu or not case:
         return None
-    build.update(psu=psu["name"], case=case["name"])
+    build.update(psu=psu["name"], case=f"{case['name']} ({prefs.color})" if prefs.color else case["name"])
     return {s: build[s] for s in SLOTS}
 
 
-def _igpu_build(budget: float, use: str, cat: Catalog) -> dict | None:
-    """No graphics card, the cpu's built in graphics do the job. Cheapest kind of PC."""
-    spend = min(budget, BASIC_USE_CAP)
-    cpus = [c for c in cat.pick["cpu"] if c.get("igpu")]
+def _igpu_build(budget: float, use: str, cat: Catalog, prefs: Prefs = NO_PREFS) -> dict | None:
+    """No graphics card, the cpu's built in graphics do the job. Cheapest kind of PC.
+    If they asked for no graphics card on purpose, the whole budget goes to the rest."""
+    full = prefs.gpu == "none" and use not in BASIC_USES
+    spend = budget if full else min(budget, BASIC_USE_CAP)
+    tiers = use if full else "office"   # office sized RAM and SSD unless they want a real build
+    cpus = [c for c in cpu_pool(cat, prefs) if c.get("igpu")]
     igpu = cat.get("gpu", IGPU)
     ok = lambda b: b is not None and not check_build(b, cat, budget)
-    cpu_limit = min(spend * IGPU_CPU_SHARE, BASIC_CPU_MAX)
+    cpu_limit = spend * 0.45 if full else min(spend * IGPU_CPU_SHARE, BASIC_CPU_MAX)
     for shrink in [0.88 ** i for i in range(12)]:
         cpu = _best_within(cpus, cpu_limit * shrink, lambda c: cpu_score(c, use))
         if cpu:
-            candidate = complete_build(cpu, igpu, "office", spend, cat)   # office sized RAM and SSD
+            candidate = complete_build(cpu, igpu, tiers, spend, cat, prefs)
             if ok(candidate):
                 return candidate
     for cpu in cpus[:3]:  # last try with the cheapest ones
-        candidate = complete_build(cpu, igpu, "office", spend, cat)
+        candidate = complete_build(cpu, igpu, tiers, spend, cat, prefs)
         if ok(candidate):
             return candidate
     return None
 
 
 @lru_cache(maxsize=4096)
-def _make_build_cached(budget: float, use: str) -> tuple | None:
+def _make_build_cached(budget: float, use: str, prefs: Prefs = NO_PREFS) -> tuple | None:
     cat = get_catalog()
-    if use in BASIC_USES:
-        build = _igpu_build(budget, use, cat)
+    # an office PC normally skips the graphics card, unless they named a brand or already have one
+    if prefs.gpu == "none" or (use in BASIC_USES and not prefs.gpu_brand and not prefs.gpu):
+        build = _igpu_build(budget, use, cat, prefs)
         return tuple(build.items()) if build else None
 
     cpu_f, gpu_f = USE_SPLIT[use]
-    gpus = gpu_pool(cat, use)
+    if prefs.gpu:   # they already have a card, so the cpu gets more
+        cpu_f, gpu_f = min(cpu_f + 0.4 * gpu_f, 0.45), 1.0
+    cpus = cpu_pool(cat, prefs)
+    # only cards that fit in a case they'd take (a mini ITX case can't fit a 340 mm 5090)
+    longest = max((c["max_gpu"] for c in cat.pick["case"] if case_wanted(c, prefs)), default=0)
+    gpus = [g for g in gpu_pool(cat, use, prefs) if g["length"] <= longest]
+    if not cpus or not gpus:
+        return None
     gscore = lambda g: gpu_score(g, use)
     ok = lambda b: b is not None and not check_build(b, cat, budget)
 
     def first_fit(cpu_share, gpu_share, keep_gpu=False):
         for shrink in [0.88 ** i for i in range(12)]:
-            cpu = _best_within(cat.pick["cpu"], budget * cpu_share * shrink, lambda c: cpu_score(c, use))
+            cpu = _best_within(cpus, budget * cpu_share * shrink, lambda c: cpu_score(c, use))
             gpu = _best_within(gpus, budget * gpu_share * (1 if keep_gpu else shrink), gscore)
             if cpu and gpu:
                 # a slightly smaller RAM/SSD/board tier is better than a slower cpu and gpu
                 for tier_scale in (1.0, 0.85):
-                    candidate = complete_build(cpu, gpu, use, budget * tier_scale, cat)
+                    candidate = complete_build(cpu, gpu, use, budget * tier_scale, cat, prefs)
                     if ok(candidate):
                         return candidate
         return None
 
     build = first_fit(cpu_f, gpu_f)
-    if build and UPGRADE_ORDER[use][:1] == ("gpu",):
+    if build and UPGRADE_ORDER[use][:1] == ("gpu",) and len(gpus) > 1:
         # a big jump like 5080 -> 5090 can need a cheaper cpu to fit, so try a gpu heavy split too
         alt = first_fit(min(cpu_f, 0.15), 0.65, keep_gpu=True)
         if alt:
@@ -666,10 +761,12 @@ def _make_build_cached(budget: float, use: str) -> tuple | None:
             if gscore(g_alt) > gscore(g) and cpu_score(c_alt, use) >= 0.7 * cpu_score(c, use):
                 build = alt
     if build is None:  # last try with the cheapest cpu and gpu
-        candidate = complete_build(cat.pick["cpu"][0], gpus[0], use, budget, cat)
+        candidate = complete_build(cpus[0], gpus[0], use, budget, cat, prefs)
         if not ok(candidate):
+            if prefs.gpu or prefs.gpu_brand:
+                return None
             # no room for a graphics card, so use the cpu's built in graphics
-            build = _igpu_build(budget, use, cat)
+            build = _igpu_build(budget, use, cat, prefs)
             return tuple(build.items()) if build else None
         build = candidate
 
@@ -678,22 +775,18 @@ def _make_build_cached(budget: float, use: str) -> tuple | None:
         for slot in UPGRADE_ORDER[use]:
             current = cat.get(slot, build[slot])
             limit = current["price"] + (budget - build_total(build, cat))
-            if slot == "gpu":
-                better = _best_within(gpus, limit, gscore)
-                if better and gscore(better) > gscore(current):
-                    candidate = complete_build(cat.get("cpu", build["cpu"]), better, use, budget, cat)
-                    build = candidate if ok(candidate) else build
-            else:
-                better = _best_within(cat.pick["cpu"], limit, lambda c: cpu_score(c, use))
-                if better and cpu_score(better, use) > cpu_score(current, use):
-                    candidate = complete_build(better, cat.get("gpu", build["gpu"]), use, budget, cat)
-                    build = candidate if ok(candidate) else build
+            items, score = (gpus, gscore) if slot == "gpu" else (cpus, lambda c: cpu_score(c, use))
+            better = _best_within(items, limit, score)
+            if better and score(better) > score(current):
+                parts = {"cpu": cat.get("cpu", build["cpu"]), "gpu": cat.get("gpu", build["gpu"]), slot: better}
+                candidate = complete_build(parts["cpu"], parts["gpu"], use, budget, cat, prefs)
+                build = candidate if ok(candidate) else build
     return tuple(build.items())
 
 
-def make_build(budget: float, use: str = "gaming") -> dict | None:
-    """Checked build under budget, or None if the budget is too low."""
-    result = _make_build_cached(float(budget), use if use in USE_SPLIT else "gaming")
+def make_build(budget: float, use: str = "gaming", prefs: Prefs | None = None) -> dict | None:
+    """Checked build under budget, or None if the budget is too low (or what they asked for can't fit)."""
+    result = _make_build_cached(float(budget), use if use in USE_SPLIT else "gaming", prefs or NO_PREFS)
     return dict(result) if result else None
 
 
@@ -1176,6 +1269,8 @@ class ChatState:
     budget: float | None = None
     use: str | None = None
     want: dict = field(default_factory=dict)   # parts the user asked for
+    prefs: Prefs = NO_PREFS                    # brand, size, color and so on
+    build: dict | None = None                  # the last build I showed, for "swap the gpu" and "why"
 
 
 # Understanding the question
@@ -1185,7 +1280,7 @@ def _clean_numbers(q: str) -> str:
     s = q.lower().replace(",", "")
     s = re.sub(r"\bm\.2\b|\bddr[45]\s*-?\s*\d{4}\b", " ", s)
     s = re.sub(r"\b\d+\s*(gb|tb|mb|hz|p|fps|w|watts?|mm|mhz|gen|cores?|threads?|inch|in)\b", " ", s)
-    s = re.sub(r"\b(at|in|for|on)\s+[48]k\b", " ", s)
+    s = re.sub(r"\b(at|in|for|on|run|running|play|playing|handle|do|does)\s+[48]k\b", " ", s)
     s = re.sub(r"\b[48]k\s+(gaming|monitor|res\w*|display|tv|screen|60|120|144|240)\b", " ", s)
     return _words_to_numbers(s)
 
@@ -1330,6 +1425,111 @@ def use_words(use: str) -> dict:
     return {"use": label, "a_use": ("an " if label[0].lower() in "aeiou" else "a ") + label}
 
 
+# Requests about the build itself: "intel", "white", "mini itx", "64gb ram", "I already have a gpu"
+
+OWN_GPU_WORDS = (r"\b(already (have|got|own)|have my own|i have my|reus(e|ing)|re-?use|keep(ing)?|using) "
+                 r"(a |an |my |the )?(old |current )?|\bmy (old |current )?")
+GPU_WORD = r"(gpu|graphics card|video card|card)\b"
+
+
+def parse_prefs(q: str, found: dict[str, str]) -> Prefs:
+    """Brand, size, color, RAM/storage size and graphics card asks. Part names are taken out first
+    so "rtx 5070" doesn't also count as "nvidia"."""
+    s = _strip_part_names(q, found)
+    raw = _normalize_parts_text(q)
+    p: dict = {}
+    if re.search(r"\b(all|full|only|team) amd\b|\bamd (only|everything|build|pc)\b|\bteam red\b", s):
+        p["cpu_brand"] = p["gpu_brand"] = "AMD"
+    if re.search(r"\b(radeon|amd (gpu|graphics|card|video card))\b", s):
+        p["gpu_brand"] = "AMD"
+    if re.search(r"\b(nvidia|geforce|team green)\b|\brtx\b(?! ?\d)", s):
+        p["gpu_brand"] = "NVIDIA"
+    if re.search(r"\bintel (arc|gpu|graphics card)\b", s):
+        p["gpu_brand"] = "Intel"
+    if re.search(r"\b(intel|team blue)\b(?! (arc|gpu|graphics card))", s):
+        p["cpu_brand"] = "Intel"
+    elif "cpu_brand" not in p and re.search(r"\b(ryzen|amd)\b(?! (gpu|graphics|card|video card))", s) \
+            and p.get("gpu_brand") != "AMD":
+        p["cpu_brand"] = "AMD"
+    if re.search(r"\b(mini[ -]?itx|itx|sff|small form factor|mini (pc|build|tower)|"
+                 r"(small|compact|tiny|little) (pc|build|case|computer|desktop|tower|rig))\b", s):
+        p["size"] = "Mini ITX"
+    elif re.search(r"\b(micro[ -]?atx|m-?atx)\b", s):
+        p["size"] = "Micro ATX"
+    if re.search(r"\b(white|snow)\b", s):
+        p["color"] = "White"
+    elif re.search(r"\b(all )?black (pc|build|case|theme|setup)\b|\ball black\b", s):
+        p["color"] = "Black"
+    m = re.search(r"\b(\d{1,3})\s*gb\s*(of\s*)?(ddr[45]\b|(ddr[45]\s*)?(ram|memory)\b)", raw)
+    if m:
+        p["ram_gb"] = int(m[1])
+    m = re.search(r"\b(\d+(?:\.\d+)?)\s*(tb|gb)\s*(of\s*)?(storage|ssd|nvme|m\.2|drive|space|hard drive)\b", raw)
+    if m:
+        p["storage_gb"] = int(float(m[1]) * (1000 if m[2] == "tb" else 1))
+    # just a size, like "i want 2tb": TB or 500GB+ is storage, smaller is RAM (but not "16gb vram")
+    for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*(tb|gb)\b(?!\s*(of\s*)?(v?ram|memory|ddr|gddr|vram|gpu|graphics|video|card|storage|ssd|nvme|drive|space))", s):
+        size = int(float(m[1]) * (1000 if m[2] == "tb" else 1))
+        if found:   # "rtx 5060 ti 16gb" is the card's memory
+            break
+        if size >= 500:
+            p.setdefault("storage_gb", size)
+        elif 8 <= size <= 256:
+            p.setdefault("ram_gb", size)
+    if re.search(r"\b(no|without( a)?|skip( the)?|don'?t (need|want)( a)?|minus( the)?) (dedicated |separate )?"
+                 r"(gpu|graphics card|video card|graphics)\b|\b(integrated|built[- ]in|onboard) graphics\b|"
+                 r"\bigpu\b|\b(add|buy|get) (a |the )?(gpu|graphics card) later\b", raw):
+        p["gpu"] = "none"
+    elif found.get("gpu") and re.search(OWN_GPU_WORDS + r"(rtx|gtx|rx|radeon|geforce|arc|\d{4})", raw):
+        p["gpu"] = found["gpu"]
+    elif re.search(OWN_GPU_WORDS + GPU_WORD, raw) or re.search(r"\b(i have|i've got|i got) (a|an|my) " + GPU_WORD, raw):
+        p["gpu"] = OWN_GPU
+    return Prefs(**p)
+
+
+# Stuff people put in the same budget, so it comes out before the PC gets built.
+# Rough mid-2025 US prices, same as the parts
+EXTRAS = [  # (pattern, what, price)
+    (r"4k (monitor|screen|display)", "a 4K monitor", 300),
+    (r"(1440p|2k|qhd) (monitor|screen|display)", "a 1440p monitor", 200),
+    (r"monitors?|screens?|displays?", "a 1080p monitor", 120),
+    (r"windows( 11)?( license| key)?", "Windows 11 Home", 139),
+    (r"keyboard|mouse|peripherals", "a keyboard and mouse", 50),
+]
+INCLUDED = r"(\b(need|needs|want|buy|buying|get|getting|plus|include|includes|including|incl|also|and|with)\b|[+&])"
+
+
+def set_aside(q: str) -> list[tuple[str, int]]:
+    """[("a 1080p monitor", 120), ...] for things they said the budget has to cover too."""
+    s = q.lower()
+    out, taken = [], set()
+    for pattern, what, price in EXTRAS:
+        for m in re.finditer(rf"\b({pattern})\b", s):
+            if any(i in taken for i in range(*m.span())):
+                continue
+            before, after = s[max(0, m.start() - 30):m.start()], s[m.end():m.end() + 25]
+            mine = re.search(r"\b(my|have (a|an)|already)\b[^.,]*$", before)
+            if not mine and (re.search(INCLUDED + r"[^.]*$", before) or re.search(r"^\W*(too|as well|included)\b", after)):
+                out.append((what, price))
+                taken.update(range(*m.span()))
+                break
+    keyboard = [x for x in out if x[0] == "a keyboard and mouse"]
+    return [x for x in out if x[0] != "a keyboard and mouse"] + keyboard[:1]
+
+
+NOT_A_DESKTOP = [  # (pattern, what I say)
+    (r"\b(macbook|imac|mac mini|mac studio|mac pro|mac)\b",
+     "Heads up, I can't build a Mac since Apple doesn't sell the parts. Here's a Windows desktop for the same money instead."),
+    (r"\b(laptop|notebook|chromebook)s?\b",
+     "Heads up, I only plan desktops since you can't pick the parts in a laptop. Here's a desktop for the same "
+     "money, and it'll be a lot faster than a laptop at that price."),
+]
+
+
+def desktop_note(q: str) -> list[str]:
+    low = q.lower()
+    return [note for pattern, note in NOT_A_DESKTOP if re.search(pattern, low)][:1]
+
+
 @lru_cache(maxsize=1)
 def _name_index():
     """(search text, slot, real name), longest first."""
@@ -1374,6 +1574,15 @@ def _name_index():
         cards = [g for g in cat.pick["gpu"] if g["chipset"] == key]
         if cards:
             entries.append((alias, "gpu", cards[0]["name"]))
+    # plain chipsets like "a b550 board" -> the cheapest full size board with that chipset
+    by_chipset: dict[str, list[dict]] = {}
+    for b in cat.sorted["motherboard"]:
+        m = re.search(r"\b([ABHXZ]\d{3}E?)(?=[MI]?\b)", b["name"])
+        if m:
+            by_chipset.setdefault(m[1].lower(), []).append(b)
+    for chip, boards in by_chipset.items():
+        best = min(boards, key=lambda b: (not b.get("verified"), b["form_factor"] == "Mini ITX", b["price"]))
+        entries.append((chip, "motherboard", best["name"]))
     entries.sort(key=lambda e: len(e[0]), reverse=True)
     return entries
 
@@ -1565,18 +1774,19 @@ IGPU_NOTES = {
 
 # Builds with parts the user asked for
 
-def build_with_parts(budget: float, use: str, want: dict[str, str]) -> tuple[dict | None, list[str]]:
+def build_with_parts(budget: float, use: str, want: dict[str, str],
+                     prefs: Prefs = NO_PREFS) -> tuple[dict | None, list[str]]:
     """Build around the parts the user asked for, if the rules allow it."""
     cat = get_catalog()
-    base = make_build(budget, use)
+    base = make_build(budget, use, prefs) or make_build(budget, use)
     notes: list[str] = []
     if not want or base is None:
         return base, notes
     cpu = cat.get("cpu", want.get("cpu")) or cat.get("cpu", base["cpu"])
     gpu = cat.get("gpu", want.get("gpu")) or cat.get("gpu", base["gpu"])
     if gpu["name"] == IGPU and not cpu.get("igpu"):  # their cpu has no graphics, so it needs a card
-        gpu = gpu_pool(cat, use)[0]
-    build = complete_build(cpu, gpu, use, budget, cat) or base
+        gpu = gpu_pool(cat, use, prefs.without("gpu"))[0]
+    build = complete_build(cpu, gpu, use, budget, cat, prefs) or complete_build(cpu, gpu, use, budget, cat) or base
     for slot, name in want.items():
         if slot in ("cpu", "gpu") or build.get(slot) == name:
             continue
@@ -1595,11 +1805,14 @@ def build_with_parts(budget: float, use: str, want: dict[str, str]) -> tuple[dic
         if over <= 0 or want.get(slot):
             continue
         current = cat.get(slot, build[slot])
-        score = (lambda g: g["perf"]) if slot == "gpu" else (lambda c: cpu_score(c, use))
-        cheaper = _best_within(cat.pick[slot], current["price"] - over, score)
+        if current.get("builtin"):
+            continue
+        score = (lambda g: gpu_score(g, use)) if slot == "gpu" else (lambda c: cpu_score(c, use))
+        pool = gpu_pool(cat, use, prefs) if slot == "gpu" else cpu_pool(cat, prefs)
+        cheaper = _best_within(pool, current["price"] - over, score)
         if cheaper:
             parts = {"cpu": cat.get("cpu", build["cpu"]), "gpu": cat.get("gpu", build["gpu"]), slot: cheaper}
-            trial = complete_build(parts["cpu"], parts["gpu"], use, budget, cat)
+            trial = complete_build(parts["cpu"], parts["gpu"], use, budget, cat, prefs)
             if trial:
                 for s2, n2 in want.items():
                     if s2 not in ("cpu", "gpu") and not check_build(dict(trial, **{s2: n2}), cat):
@@ -1660,7 +1873,7 @@ OVER_BUDGET_INTROS = [
 
 
 def _build_reply(budget: float, use: str, build: dict, source: str, extra: list[str],
-                 ai_problems: list[str] | None = None, intro: str | None = None) -> Reply:
+                 ai_problems: list[str] | None = None, intro: str | None = None, aside: bool = False) -> Reply:
     cat = get_catalog()
     total = build_total(build, cat)
     if intro is None and total > budget:
@@ -1674,7 +1887,9 @@ def _build_reply(budget: float, use: str, build: dict, source: str, extra: list[
             text.append("The AI's first try had a problem, so I put this one together with the builder instead.")
     text += extra
     left = budget - total
-    if left >= 100 and use in BASIC_USES:
+    if left >= 100 and aside:   # the monitor and stuff are already paid for
+        text.append(f"That leaves you about ${left:,.0f} to spare.")
+    elif left >= 100 and use in BASIC_USES:
         text.append(f"{use_words(use)['a_use'].capitalize()} PC doesn't need more than this, so that leaves "
                     f"you about ${left:,.0f} for a monitor, keyboard and mouse.")
     elif left >= 500 and total >= 0.97 * best_build_cost(use):
@@ -1684,11 +1899,261 @@ def _build_reply(budget: float, use: str, build: dict, source: str, extra: list[
     return Reply("build", " ".join(text), build, total, source, ai_problems or [])
 
 
-def build_notes(build: dict | None, use: str) -> list[str]:
+def build_notes(build: dict | None, use: str, prefs: Prefs = NO_PREFS) -> list[str]:
     """Heads ups about the build itself."""
-    if build and build.get("gpu") == IGPU and use not in BASIC_USES:
+    if build and build.get("gpu") == IGPU and use not in BASIC_USES and prefs.gpu != "none":
         return [IGPU_NOTES.get(use, IGPU_NOTES["other"])]
     return []
+
+
+# What they asked for, and how I say it: "Like you asked, it has an Intel CPU and a white case."
+
+def prefs_wanted(prefs: Prefs) -> dict[str, str]:
+    said = {
+        "cpu_brand": prefs.cpu_brand and f"an {prefs.cpu_brand} CPU",
+        "gpu_brand": prefs.gpu_brand and f"an {prefs.gpu_brand} graphics card",
+        "size": prefs.size and f"a {prefs.size} board and case",
+        "color": prefs.color and f"a {prefs.color.lower()} case",
+        "ram_gb": prefs.ram_gb and f"{prefs.ram_gb}GB of RAM",
+        "storage_gb": prefs.storage_gb and (f"{prefs.storage_gb / 1000:g} TB of storage" if prefs.storage_gb >= 1000
+                                            else f"{prefs.storage_gb}GB of storage"),
+        "gpu": prefs.gpu and ("no graphics card" if prefs.gpu == "none" else "the graphics card you already have"),
+    }
+    return {k: v for k, v in said.items() if v}
+
+
+def prefs_problems(build: dict, prefs: Prefs, cat: Catalog) -> dict[str, str]:
+    """What they asked for that this build doesn't have. The AI's builds get checked with this too."""
+    get = lambda s: cat.get(s, build.get(s)) or {}
+    cpu, gpu, mb, case, ram, ssd = (get(s) for s in ("cpu", "gpu", "motherboard", "case", "ram", "storage"))
+    bad = {
+        "cpu_brand": not cpu.get("name", "").startswith(prefs.cpu_brand or ""),
+        "gpu_brand": prefs.gpu_brand and (gpu.get("builtin")
+                                          or not gpu.get("chipset", "").startswith(GPU_BRAND_PREFIX[prefs.gpu_brand])),
+        "size": prefs.size and (mb.get("form_factor") != prefs.size or not case or not case_wanted(case, Prefs(size=prefs.size))),
+        "color": prefs.color and prefs.color not in case.get("colors", ()),
+        "ram_gb": ram.get("gb", 0) < (prefs.ram_gb or 0),
+        "storage_gb": ssd.get("gb", 0) < (prefs.storage_gb or 0),
+        "gpu": prefs.gpu and (build.get("gpu") != IGPU if prefs.gpu == "none" else not gpu.get("own")),
+    }
+    return {k: v for k, v in prefs_wanted(prefs).items() if bad[k]}
+
+
+def _and(items: list[str]) -> str:
+    if len(items) == 1:
+        return items[0]
+    last = ", and " if any(" and " in x for x in items) else " and "   # "a Mini ITX board and case, and a white case"
+    return ", ".join(items[:-1]) + last + items[-1]
+
+
+def prefs_notes(build: dict, prefs: Prefs, budget: float, cat: Catalog) -> list[str]:
+    if not prefs:
+        return []
+    missing = prefs_problems(build, prefs, cat)
+    got = [v for k, v in prefs_wanted(prefs).items() if k not in missing and k != "gpu"]
+    notes = []
+    if got:
+        notes.append(f"Like you asked, it has {_and(got)}.")
+    if missing:
+        notes.append(f"I couldn't fit {_and(list(missing.values()))} in ${budget:,.0f}, so this is the closest I could get.")
+    gpu = cat.get("gpu", build.get("gpu")) or {}
+    if gpu.get("own") and gpu["name"] == OWN_GPU:
+        watts, mm = OWN_GPU_SIZE
+        notes.append(f"I didn't count a graphics card since you already have one. I planned the power supply and case "
+                     f"for a card up to {watts} W and {mm} mm long, so if yours is bigger (like a 4090 or 5090), "
+                     "tell me which one and I'll redo it.")
+    elif gpu.get("own"):
+        notes.append("I didn't count your graphics card in the total since you already have it, but the power "
+                     "supply and case are picked to fit it.")
+    elif prefs.gpu == "none" and gpu.get("name") == IGPU:
+        notes.append("No graphics card like you asked, so it uses the graphics built into the CPU. You can add a card later.")
+    if prefs.size == "Mini ITX" and budget - build_total(build, cat) > 300:
+        notes.append("Mini ITX cases can't fit the longest graphics cards (like the 5080 and 5090), "
+                     "so this is about as fast as a small build gets.")
+    return notes
+
+
+def aside_note(extras: list[tuple[str, int]], pc_budget: float) -> str:
+    items = [f"${price} for {what}" for what, price in extras]
+    return f"I set aside about {_and(items)}, so the PC itself gets ${pc_budget:,.0f}."
+
+
+# "why that gpu?"
+
+def explain_pick(slot: str, build: dict, budget: float, use: str, cat: Catalog) -> str:
+    """Why the builder picked this part, in normal words."""
+    part = cat.get(slot, build[slot])
+    cpu, gpu, mb = (cat.get(s, build[s]) for s in ("cpu", "gpu", "motherboard"))
+    label = use_words(use)["use"]
+    if slot == "gpu":
+        if part.get("own"):
+            return ("That's the card you already have, so it doesn't count toward the budget. "
+                    "I just made sure the power supply and case can handle it.")
+        if part["name"] == IGPU:
+            if use in BASIC_USES:
+                return (f"{label.capitalize()} stuff runs fine on the graphics built into the CPU, so a graphics card "
+                        "would just be money you don't need to spend.")
+            return ("There's no graphics card because either you asked for none or there wasn't room in the budget. "
+                    "The CPU has graphics built in, and you can add a card later.")
+        if use == "ai":
+            text = (f"For AI the graphics card's memory (VRAM) matters most, and NVIDIA cards work with the most AI "
+                    f"software. The {part['name']} has {part['vram']}GB, the most I could fit.")
+        else:
+            text = (f"For {label} the graphics card matters most, so it gets the biggest share of the budget. "
+                    f"The {part['name']} was the fastest one I could fit with everything else.")
+        faster = [g for g in gpu_pool(cat, use) if gpu_score(g, use) > gpu_score(part, use) and g["price"] > part["price"]]
+        if faster:
+            step = faster[0]
+            text += f" The next step up is the {step['name']} (${step['price']:,.0f}), about ${step['price'] - part['price']:,.0f} more."
+        return text
+    if slot == "cpu":
+        text = f"The {part['name']} has {part['cores']} cores and boosts up to {part['boost']:g} GHz. "
+        if use in BASIC_USES:
+            return text + f"That's plenty for {label} stuff" + (", and it has graphics built in so you don't need a card."
+                                                                if part.get("igpu") else ".")
+        return text + {
+            "gaming": "Games care most about fast cores" + (", and X3D chips have extra cache that games love."
+                                                            if "X3D" in part["name"] else ".")
+                      + " It was the best one for games that still left room for the graphics card.",
+            "streaming": "Streaming while you game eats up cores, so I go for more of them.",
+            "editing": "Editing and rendering use every core you give them, so more cores means faster exports.",
+            "ai": "For AI the graphics card does the heavy lifting, so the CPU mostly just has to keep up.",
+        }.get(use, "")
+    if slot == "motherboard":
+        return (f"It has the {part['socket']} socket the {cpu['name']} needs, takes {part['ram_type']} RAM, and it's "
+                f"{part['form_factor']} so it fits the case. A pricier board doesn't make games or renders faster, "
+                "so I don't overspend here.")
+    if slot == "ram":
+        return (f"{part['gb']}GB is what I'd want for {label} at ${budget:,.0f}. It's {part['ram_type']} because "
+                f"that's what the {mb['name']} takes.")
+    if slot == "storage":
+        size = f"{part['gb'] / 1000:g} TB" if part["gb"] >= 1000 else f"{part['gb']}GB"
+        return (f"{size} is what fits in the budget after the parts that make it fast. It's an NVMe SSD, "
+                "so stuff loads way faster than on a hard drive, and you can add another drive later.")
+    if slot == "psu":
+        return (f"Your parts need about {psu_needed(build, cat)} W once I add some headroom, and the {part['name']} "
+                f"is {part['wattage']} W, so it's covered. I stick to brands I trust for power supplies since a bad one "
+                "can take other parts with it.")
+    if slot == "case":
+        return (f"It fits the {mb['form_factor']} board and the graphics card"
+                + (f" ({gpu['length']:g} mm)" if gpu.get("length") else "") + ". Past that a case is mostly looks, "
+                "so I don't spend much on it unless the budget is big.")
+    if part["name"] == STOCK_COOLER:
+        return f"The {cpu['name']} comes with a cooler in the box, and it's fine for that chip."
+    return (f"A ${part['price']:,.0f} air cooler is plenty for the {cpu['name']}. Big liquid coolers "
+            "mostly just look cool.")
+
+
+# "is it good for 1440p?"
+
+PERF_TIERS = [  # (score at least, what it handles). RTX 4060 = 100, rough guide for newer games
+    (0, "light games like Minecraft, Fortnite or Valorant on low settings at 1080p"),
+    (40, "esports games at 1080p, and newer games on low settings"),
+    (80, "most games at 1080p on high settings"),
+    (130, "1080p maxed out, and 1440p on high settings"),
+    (170, "1440p on high to max settings, and 4K on medium"),
+    (230, "4K on high settings in most games"),
+    (300, "4K maxed out in pretty much anything"),
+]
+RES_NEEDS = {"1080p": 80, "1440p": 150, "4K": 230}   # score for high settings at that resolution
+RES_WORDS = {"1080p": r"1080p?|fhd|full hd", "1440p": r"1440p?|2k|qhd", "4K": r"4k|2160p|uhd"}
+PERF_WORDS = (r"\b(1080p?|1440p?|2k|4k|2160p|fhd|qhd|uhd|fps|frame ?rates?|max settings|ultra|high settings|"
+              r"(can|will|could|would) (it|this|that) (run|handle|play)|run (it|games)|how (fast|good) is (it|this|that))\b")
+
+
+def perf_answer(gpu: dict, res: str | None) -> str:
+    if gpu.get("name") == OWN_GPU:
+        return "That depends on the card you already have. Tell me which one and I'll tell you what it can handle."
+    name = ("the graphics built into the CPU" if gpu["name"] == IGPU else
+            f"your {gpu['card']}" if gpu.get("card") else f"the {gpu['name']}")
+    handles = [text for at_least, text in PERF_TIERS if gpu["perf"] >= at_least][-1]
+    if res is None:
+        return f"With {name} you're looking at {handles}. That's a rough guide, it depends on the game."
+    need = RES_NEEDS[res]
+    verdict = ("Yep" if gpu["perf"] >= need else
+               "Kind of, you'd have to turn some settings down" if gpu["perf"] >= 0.7 * need else "Not really")
+    return f"{verdict}. With {name} you're looking at {handles}. That's a rough guide, it depends on the game."
+
+
+# Changing the last build: "swap the gpu for a 5070", "more storage", "make it white"
+
+SWAP_WORDS = r"\b(swap|switch|change|replace|instead|use|put|go with|try|make it|rather|upgrade to|downgrade to)\b"
+MORE_OF = r"\b(more|bigger|larger|extra|add|another|double|upgrade|increase)\b[^.?!]{0,20}\b(storage|ssd|space|ram|memory)\b"
+
+
+def bigger_part(slot: str, build: dict, cat: Catalog, at_least: int | None = None) -> str | None:
+    """The next size up of RAM or SSD that fits this build (or the size they asked for)."""
+    current = cat.get(slot, build[slot])
+    if slot == "storage":
+        items = cat.pick["storage"]
+    else:
+        mb = cat.get("motherboard", build["motherboard"])
+        items = [r for r in cat.pick["ram"] if r["ram_type"] == mb["ram_type"] and r["sticks"] <= mb["slots"]
+                 and r["gb"] <= mb["max_mem"]]
+    if at_least and current["gb"] >= at_least:
+        return None   # already that big
+    sizes = sorted({x["gb"] for x in items if x["gb"] > current["gb"] and x["gb"] >= (at_least or 0)})
+    if not sizes:
+        return None
+    return min((x for x in items if x["gb"] == sizes[0]), key=lambda x: x["price"])["name"]
+
+
+def change_build(low: str, found: dict, prefs: Prefs, state: ChatState, cat: Catalog) -> Reply | None:
+    """Follow ups that change one thing about the last build and keep the rest."""
+    build, budget, use = state.build, state.budget, state.use or "gaming"
+    changes, said = {}, []
+    m = re.search(MORE_OF, low)
+    slots = (["storage" if m[2] in ("storage", "ssd", "space") else "ram"] if m else []) \
+        + (["ram"] if prefs.ram_gb else []) + (["storage"] if prefs.storage_gb else [])
+    for slot in dict.fromkeys(slots):
+        asked = prefs.ram_gb if slot == "ram" else prefs.storage_gb
+        if asked and cat.get(slot, build[slot])["gb"] >= asked:
+            has = cat.get(slot, build[slot])["gb"]
+            return Reply("help", f"It already has {f'{has / 1000:g} TB' if has >= 1000 else f'{has}GB'} of "
+                                 f"{'RAM' if slot == 'ram' else 'storage'}, so you're good there.")
+        name = bigger_part(slot, build, cat, asked)
+        if name:
+            changes[slot] = name
+            size = cat.get(slot, name)["gb"]
+            said.append(f"bumped the {'RAM' if slot == 'ram' else 'storage'} up to "
+                        + (f"{size / 1000:g} TB" if size >= 1000 else f"{size}GB"))
+    if found and re.search(SWAP_WORDS, low):
+        changes.update(found)
+        said += [f"swapped in the {name}" for name in found.values()]
+    case = cat.get("case", build["case"])
+    if prefs.color and not (case.get("base") and prefs.color in case["colors"]):
+        base = case.get("base", case["name"])
+        if prefs.color not in (cat.get("case", base) or {}).get("colors", ()):   # find one that comes in that color
+            mb, gpu = cat.get("motherboard", build["motherboard"]), cat.get("gpu", build["gpu"])
+            other = _cheapest(cat.pick["case"], lambda c: case_ok(c, mb, gpu, Prefs(color=prefs.color, size=state.prefs.size)),
+                              case["price"])
+            base = other["name"] if other else None
+        if base:
+            changes["case"] = f"{base} ({prefs.color})"
+            said.append(f"made the case {prefs.color.lower()}")
+    if not changes:
+        return None
+
+    state.want.update(found)
+    state.prefs = state.prefs.merged(prefs)
+    new = dict(build, **changes)
+    notes = []
+    if check_build(new, cat):   # doesn't fit with the rest as is, so rebuild around it
+        new, notes = build_with_parts(budget, use, state.want, state.prefs)
+        if new is None or check_build(new, cat):
+            return Reply("help", "I couldn't make that work with the rest of the build, sorry. "
+                                 "Want me to start over with a new budget?")
+        other = [LABELS[s2].lower() for s2 in SLOTS if new[s2] != build[s2] and s2 not in changes]
+        if other:
+            said.append(f"changed the {_and(other)} so everything still fits")
+    old_total, total = build_total(build, cat), build_total(new, cat)
+    change = total - old_total
+    intro = f"Done, I {_and(said)}."
+    if abs(change) >= 1:
+        intro += f" That's {'+' if change > 0 else '-'}${abs(change):,.0f}, so the total is now ${total:,.0f}"
+        intro += f" (${total - budget:,.0f} over your ${budget:,.0f} budget)." if total > budget else "."
+    state.build = new
+    return _build_reply(budget, use, new, "checker", notes, intro=intro)
 
 
 # main answer function
@@ -1704,6 +2169,15 @@ def answer_full(question: str, state: ChatState | None = None, use_ai: bool = Tr
     read = read_budget(_strip_part_names(q, found))
     budget, notes = read.value, list(read.notes)
     use = parse_use(_strip_part_names(q, found))
+    prefs = parse_prefs(q, found)
+    if prefs.gpu and prefs.gpu == found.get("gpu"):   # their own card, not one to buy
+        del found["gpu"]
+    extras = set_aside(q)
+    lead = desktop_note(q)   # said before the build, not after
+
+    def led(r: Reply) -> Reply:
+        r.text = " ".join(lead + [r.text])
+        return r
     wants_build = bool(re.search(BUILD_WORDS, low)) or bool(use and budget is not None)
     compat = bool(re.search(COMPAT_WORDS, low))
     part_asked = next((s for s, pat in PART_WORDS.items() if re.search(pat, low)), None)
@@ -1726,6 +2200,29 @@ def answer_full(question: str, state: ChatState | None = None, use_ai: bool = Tr
                              "for and I'll plan out a build. I can also pick a single part, check if two parts work "
                              "together, or explain what a part does. "
                              + PRICE_NOTE)
+
+    # Questions about the last build: "why that gpu?", "is it good for 1440p?", "will a 5090 fit in it?"
+    if state.build and budget is None and re.search(r"\bwhy\b", low):
+        slot = next((s2 for s2 in found if state.build.get(s2) == found[s2]), None) \
+            or next((s2 for s2, pat in PART_WORDS.items() if re.search(pat, low)), None) \
+            or (UPGRADE_ORDER.get(state.use or "gaming") or ("cpu",))[0]
+        return Reply("help", explain_pick(slot, state.build, state.budget, state.use or "gaming", cat))
+    if budget is None and re.search(PERF_WORDS, low) and (found.get("gpu") or state.build) \
+            and re.search(r"\?|\b(can|will|could|would|is|does|how)\b", low):
+        gpu = cat.get("gpu", found.get("gpu") or state.build["gpu"])
+        res = next((r for r, pat in RES_WORDS.items() if re.search(rf"\b({pat})\b", low)), None)
+        return Reply("help", perf_answer(gpu, res))
+    if state.build and budget is None and compat and len(found) == 1:
+        trial = dict(state.build, **found)
+        problems = check_build(trial, cat)
+        (slot, name), = found.items()
+        if problems:
+            return Reply("compat", f"Not with the rest of that build. {problems[0]}", verdict=False)
+        return Reply("compat", f"Yep, the {name} works with the rest of that build.", verdict=True)
+    if state.build and budget is None and (found or prefs or re.search(MORE_OF, low)):
+        changed = change_build(low, found, prefs, state, cat)
+        if changed:
+            return changed
 
     # Compatibility: two or more parts named
     if len(found) >= 2 and (compat or not wants_build):
@@ -1771,48 +2268,64 @@ def answer_full(question: str, state: ChatState | None = None, use_ai: bool = Tr
             budget = round(state.budget * 0.8 / 50) * 50
         elif re.search(r"\b(more|better|upgrade|higher|bigger|stronger|faster)\b", low):
             budget = round(state.budget * 1.25 / 50) * 50
-        elif use or found or wants_build or re.search(r"\b(again|another|instead|same)\b", low):
+        elif use or found or wants_build or prefs or extras or re.search(r"\b(again|another|instead|same)\b", low):
             budget = state.budget
 
     if budget is None:
-        if wants_build or use:
+        if wants_build or use or prefs or notes:
             use = use or state.use or "gaming"
-            state.use = use
-            return _build_reply(1000, use, make_build(1000, use), "checker",
-                                ["You didn't mention a budget, so here's a $1,000 example. Tell me what you want to spend and I'll redo it."])
+            build = make_build(1000, use, prefs) or make_build(1000, use)
+            state.budget, state.use, state.prefs, state.build = 1000, use, prefs, build
+            return led(_build_reply(1000, use, build, "checker",
+                                    notes + prefs_notes(build, prefs, 1000, cat) + build_notes(build, use, prefs)
+                                    + ["You didn't mention a budget, so here's a $1,000 example. Tell me what you want to spend and I'll redo it."]))
         return Reply("help", _say(CONFUSED))
 
     if budget < 0:
         return Reply("help", "A negative budget?? bro wants the store to pay him 💀 "
                              "Tell me how much you actually want to spend and what it's for.")
 
+    fresh = use is not None and read.value is not None   # a whole new ask, not a follow up
     use = use or state.use or "gaming"
     want = dict(found)
     if not want and re.search(r"\b(again|instead|same)\b", low):
         want = dict(state.want)
-    state.budget, state.use, state.want = budget, use, want
+    prefs = prefs if fresh else state.prefs.merged(prefs)
+    state.budget, state.use, state.want, state.prefs, state.build = budget, use, want, prefs, None
+    if extras:   # monitor, windows and so on come out of the budget first
+        full = budget
+        budget = round(budget - sum(price for _, price in extras), 2)
+        lead.append(aside_note(extras, max(budget, 0)))
+        state.budget = budget
+        if budget <= 0:
+            return led(Reply("build", " ".join(notes + [f"That doesn't leave anything for the PC itself out of ${full:,.0f}, "
+                                                        "sorry.", USED_PC_TIP])))
 
     vibe = reality_check(budget, use)
     if vibe and not vibe[1]:
-        return Reply("build", " ".join([vibe[0], *notes, "For real though, that's too low, sorry. The cheapest "
-                                        f"working build I can put together is about ${cheapest_build_cost():,.0f}.",
-                                        USED_PC_TIP]))
+        return led(Reply("build", " ".join([vibe[0], *notes, "For real though, that's too low, sorry. The cheapest "
+                                            f"working build I can put together is about ${cheapest_build_cost():,.0f}.",
+                                            USED_PC_TIP])))
     if vibe:  # huge budget, build the best one anyway
-        build = make_build(budget, use)
+        build = make_build(budget, use, prefs) or make_build(budget, use)
         total = build_total(build, cat)
-        return Reply("build", " ".join([vibe[0], *notes, ceiling_note(use, total, budget),
-                                        random.choice(CHECKED_LINES)]), build, total, "checker")
+        state.build = build
+        return led(Reply("build", " ".join([vibe[0], *notes, ceiling_note(use, total, budget),
+                                            *prefs_notes(build, prefs, budget, cat), random.choice(CHECKED_LINES)]),
+                         build, total, "checker"))
 
     # build around parts they asked for
     if want:
-        build, parts_notes = build_with_parts(budget, use, want)
+        build, parts_notes = build_with_parts(budget, use, want, prefs)
         if build and not check_build(build, cat):
             pricey = max((cat.get(s2, n2) for s2, n2 in want.items()), key=lambda x: x["price"])
             intro = None
             if pricey["price"] > budget * 0.6 and build_total(build, cat) > budget:
                 intro = _say(OVER_BUDGET_INTROS, part=pricey["name"], price=f"{pricey['price']:,.0f}",
                              budget=f"{budget:,.0f}")
-            return _build_reply(budget, use, build, "checker", notes + parts_notes, intro=intro)
+            state.build = build
+            return led(_build_reply(budget, use, build, "checker", notes + parts_notes + prefs_notes(build, prefs, budget, cat),
+                                    intro=intro, aside=bool(extras)))
 
     ai_problems: list[str] = []
     if use_ai and ai_knows(budget, use):
@@ -1822,16 +2335,28 @@ def answer_full(question: str, state: ChatState | None = None, use_ai: bool = Tr
             ai_problems = [f"Missing {LABELS[s]}." for s in missing_slots(ai_build)]
             ai_problems += check_build(ai_build, cat, budget)
             if not ai_problems:  # rule 9, it passed but did it actually use the budget?
-                ai_problems += check_spend(ai_build, cat, budget, use)
+                ai_problems += check_spend(ai_build, cat, budget, use, prefs)
+            if not ai_problems:  # and it has what they asked for (brand, size, color...)
+                ai_problems += [f"It doesn't have {x}." for x in prefs_problems(ai_build, prefs, cat).values()]
             if not ai_problems:
-                return _build_reply(budget, use, ai_build, "ai", notes + build_notes(ai_build, use))
+                state.build = ai_build
+                return led(_build_reply(budget, use, ai_build, "ai", notes + prefs_notes(ai_build, prefs, budget, cat)
+                                        + build_notes(ai_build, use, prefs), aside=bool(extras)))
 
-    build = make_build(budget, use)
+    build, trimmed = make_build(budget, use, prefs), prefs
+    for key in ("storage_gb", "ram_gb", "color", "size", "gpu_brand", "cpu_brand", "gpu"):
+        if build is not None or not trimmed:  # can't fit everything they asked for, drop asks until it fits
+            break
+        if getattr(trimmed, key) is not None:
+            trimmed = trimmed.without(key)
+            build = make_build(budget, use, trimmed)
     if build is None:
-        return Reply("build", f"Sorry, ${budget:,.0f} is too low for a working desktop. "
-                              f"The cheapest build I can put together is about ${cheapest_build_cost():,.0f}. "
-                              + USED_PC_TIP, ai_problems=ai_problems)
-    return _build_reply(budget, use, build, "checker", notes + build_notes(build, use), ai_problems)
+        return led(Reply("build", " ".join(notes + [f"Sorry, ${budget:,.0f} is too low for a working desktop. "
+                                                    f"The cheapest build I can put together is about ${cheapest_build_cost():,.0f}.",
+                                                    USED_PC_TIP]), ai_problems=ai_problems))
+    state.build = build
+    return led(_build_reply(budget, use, build, "checker", notes + prefs_notes(build, prefs, budget, cat)
+                            + build_notes(build, use, prefs), ai_problems, aside=bool(extras)))
 
 
 def answer(question: str, state: ChatState | None = None) -> str:
@@ -1981,6 +2506,50 @@ def trick_tests() -> list[tuple[str, bool]]:
     return results
 
 
+def request_tests() -> list[tuple[str, bool]]:
+    """Asks besides budget and use (brand, size, color...) and follow ups about the last build."""
+    cat = get_catalog()
+    part = lambda slot, b: cat.get(slot, b[slot]) or {}
+    asks = [
+        ("$1500 intel gaming pc", lambda b: b["cpu"].startswith("Intel")),
+        ("$1500 all AMD gaming pc", lambda b: b["cpu"].startswith("AMD") and part("gpu", b)["chipset"].startswith("RX")),
+        ("$1200 mini itx gaming pc", lambda b: part("motherboard", b)["form_factor"] == "Mini ITX"
+                                               and part("case", b)["fits"] == {"Mini ITX"}),
+        ("$1500 white gaming pc", lambda b: "White" in part("case", b)["colors"]),
+        ("$1000 gaming pc with 64gb ram", lambda b: part("ram", b)["gb"] == 64),
+        ("$1500 gaming pc with 4tb storage", lambda b: part("storage", b)["gb"] >= 4000),
+        ("$1200 gaming pc without a graphics card", lambda b: b["gpu"] == IGPU),
+        ("$800 pc, I already have an RTX 3080", lambda b: part("gpu", b).get("own")),
+    ]
+    results = []
+    for q, has in asks:
+        r = answer_full(q)
+        ok = r.build is not None and not check_build(r.build, cat, parse_budget(q)) and bool(has(r.build))
+        results.append((f"'{q}' gets what it asked for", ok))
+
+    r = answer_full("I have $1000 and I need a monitor too")
+    results.append(("A monitor comes out of the budget first", r.build is not None and r.total <= 1000 - 120))
+    r = answer_full("$1000 gaming laptop")
+    results.append(("A laptop ask gets told it's a desktop", r.build is not None and "desktop" in r.text))
+    r = answer_full("Will a Ryzen 5 7600 work with a B550 board?")
+    results.append(("'a B550 board' is understood (AM5 chip, AM4 board)", r.verdict is False))
+
+    # follow ups (builder only so the starting build is always the same)
+    st = ChatState()
+    first = answer_full("$1500 gaming pc", st, use_ai=False)
+    r = answer_full("swap the gpu for an rtx 5070", st, use_ai=False)
+    results.append(("Follow up: swap the GPU and keep the rest", r.build is not None and r.build["cpu"] == first.build["cpu"]
+                    and part("gpu", r.build)["chipset"] == "RTX 5070"))
+    before = part("storage", st.build)["gb"]
+    r = answer_full("can you add more storage", st, use_ai=False)
+    results.append(("Follow up: more storage", r.build is not None and part("storage", r.build)["gb"] > before))
+    r = answer_full("why that gpu?", st, use_ai=False)
+    results.append(("Follow up: 'why that gpu' explains the pick", st.build["gpu"] in r.text))
+    r = answer_full("is it good for 1440p?", st, use_ai=False)
+    results.append(("Follow up: 'is it good for 1440p' gets an answer", r.kind == "help" and "1440p" in r.text))
+    return results
+
+
 def run_eval() -> None:
     cat = get_catalog()
     model_loaded = load_model() is not None
@@ -2024,6 +2593,11 @@ def run_eval() -> None:
     for name, ok in tt:
         print(f"  {'PASS' if ok else 'FAIL'}  {name}")
 
+    print("\nRequest and follow up tests")
+    qt = request_tests()
+    for name, ok in qt:
+        print(f"  {'PASS' if ok else 'FAIL'}  {name}")
+
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     out = RESULTS_DIR / "eval_results.csv"
     with open(out, "w", newline="", encoding="utf-8") as f:
@@ -2035,6 +2609,7 @@ def run_eval() -> None:
     print(f"  Eval questions:  {passed}/{len(questions)} correct (goal: {round(len(questions) * 0.8)})")
     print(f"  Checker rules:   {sum(ok for _, ok in rt)}/{len(rt)}")
     print(f"  Trick tests:     {sum(ok for _, ok in tt)}/{len(tt)}")
+    print(f"  Request tests:   {sum(ok for _, ok in qt)}/{len(qt)}")
     if model_loaded:
         print(f"  AI's own builds that passed the checker: {ai_passed}/{ai_builds}")
     print(f"  Saved {out.relative_to(ROOT)}")

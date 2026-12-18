@@ -26,7 +26,7 @@ The files in `data/parts/` are the full CSVs from [docyx/pc-part-dataset](https:
 
 ## Price list (`price_overrides.csv`)
 
-The dataset's prices are one-day lowest listings, so some are wrong. For example, discontinued parts show inflated reseller prices: the Ryzen 7 5800X3D is listed at $704.86. `price_overrides.csv` replaces those with **US prices from mid-2025 (Jun-Aug 2025)** for 90 well-known parts. The first 69 are typical prices I researched. The 21 added on Dec 18 (budget and high end parts) use the dataset's 2025 listing, since they're all still sold new, except the RTX PRO 6000, which uses a spring 2025 US retail listing. The `basis` column says where each number comes from.
+The dataset's prices are one-day lowest listings, so some are wrong. For example, discontinued parts show inflated reseller prices: the Ryzen 7 5800X3D is listed at $704.86. `price_overrides.csv` replaces those with **US prices from mid-2025 (Jun-Aug 2025)** for 98 well-known parts. The first 69 are typical prices I researched. The 29 added on Dec 18 (budget, high end and mini ITX parts) use the dataset's 2025 listing, since they're all still sold new, except the RTX PRO 6000, which uses a spring 2025 US retail listing. The `basis` column says where each number comes from.
 
 - `slot`: cpu, cooler, motherboard, ram, gpu, storage, psu, case
 - `name`: must match the part's name in `pc_ai.py`. GPU names have the chipset and memory added (for example `PNY OC GeForce RTX 5070 12GB`), and RAM names have the kit and speed added (for example `Corsair Vengeance 32 GB (2x16GB) DDR5-6000`). A name that doesn't match prints a warning.
