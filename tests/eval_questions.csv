@@ -19,3 +19,8 @@ id,question,budget,use,expected_notes
 18,Can I use an AMD Ryzen 7 5800X with an Asus PRIME B650-PLUS WIFI?,,,incompatible
 19,Will the Intel Core Ultra 7 265K work with a Gigabyte B860M D3HP?,,,compatible
 20,Does an Intel Core i5-12400F work with an MSI PRO B760M-P DDR4?,,,compatible
+21,I have $400 for an office PC,400,office,cheapest tier (built in graphics)
+22,Gaming PC for $500,500,gaming,cheapest gaming tier
+23,"$10,000 gaming PC",10000,gaming,past the best gaming build
+24,I want a $2 million gaming PC,2000000,gaming,reads millions
+25,"Gaming PC for ₹80,000",936,gaming,other currency (about $936)

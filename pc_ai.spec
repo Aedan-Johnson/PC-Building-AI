@@ -6,6 +6,7 @@ from pathlib import Path
 datas = [
     ("data/parts", "data/parts"),
     ("data/price_overrides.csv", "data"),
+    ("data/parts_extra", "data/parts_extra"),
     ("tests/eval_questions.csv", "tests"),
 ]
 if Path("release/model.pt").exists():

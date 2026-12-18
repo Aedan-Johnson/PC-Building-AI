@@ -68,3 +68,24 @@ case,NZXT H5 Flow (2024),79.99,MSRP $94.99; often ~$80 in 2025
 case,Lian Li Lancool 207,84.99,MSRP $84.99
 case,Corsair 4000D Airflow,94.99,Typical 2025 price ~$90-105
 case,Fractal Design North,139.99,MSRP $139.99
+cpu,AMD Ryzen 5 5600G,134.99,Dataset listing (mid-2025). Still sold new so the listing is close to the normal price. Has graphics and a cooler in the box
+cpu,AMD Ryzen 5 8500G,152.50,Dataset listing (mid-2025). Has graphics and a cooler in the box
+cpu,Intel Core i3-12100,113.58,Dataset listing (mid-2025). Has graphics and a cooler in the box
+cpu,Intel Core i5-12400,143.55,Dataset listing (mid-2025). Has graphics and a cooler in the box
+motherboard,ASRock A520M-HDV,62.99,Dataset listing (mid-2025). Cheapest AM4 board for budget builds
+motherboard,MSI MAG X870E TOMAHAWK WIFI,309.99,Dataset listing (mid-2025). High end AM5 board with 4 RAM slots (up to 256GB)
+motherboard,Gigabyte X870E AORUS MASTER,499.99,Dataset listing (mid-2025). Top end AM5 board for huge budgets
+motherboard,MSI MAG Z890 TOMAHAWK WIFI,239.99,Dataset listing (mid-2025). High end LGA1851 board with 4 RAM slots (up to 256GB)
+ram,Crucial Pro 96 GB (2x48GB) DDR5-5600,209.99,Dataset listing (mid-2025). For editing and AI builds
+ram,Corsair Vengeance 192 GB (4x48GB) DDR5-5200,614.99,Dataset listing (mid-2025). Needs a board with 4 slots
+ram,G.Skill Flare X5 256 GB (4x64GB) DDR5-6000,779.99,Dataset listing (mid-2025). Needs a board with 4 slots that supports 256GB
+storage,Crucial P3 Plus 4 TB,211.45,Dataset listing (mid-2025)
+storage,Western Digital WD_Black SN850X 8 TB,599.50,Dataset listing (mid-2025)
+psu,MSI MAG A550BN,54.99,Dataset listing (mid-2025). 80+ Bronze for budget builds
+psu,be quiet! Pure Power 12 M 1200W,169.90,Dataset listing (mid-2025). 80+ Gold for builds that need more than 1000 W
+case,Cooler Master MasterBox Q300L,36.99,Dataset listing (mid-2025). Cheapest case for budget builds
+case,Corsair 5000D AIRFLOW,174.99,Dataset listing (mid-2025)
+case,Fractal Design Torrent,204.99,Dataset listing (mid-2025)
+gpu,PNY VCNRTX6000ADA-PB RTX 6000 Ada Generation 48GB,6974.00,Dataset listing (mid-2025). Launched at $6800 (TweakTown). Only used for AI builds
+gpu,PNY RTX PRO 6000 Blackwell Workstation Edition 96GB,8565.00,Listed at $8565 at a US retailer in spring 2025 (Tom's Hardware). Not in the dataset so it's in data/parts_extra/. Only used for AI builds
+storage,PNY CS1030 500 GB,29.99,Dataset listing (mid-2025). Cheapest 500GB NVMe for budget builds
