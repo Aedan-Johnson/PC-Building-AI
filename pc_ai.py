@@ -1458,7 +1458,7 @@ def parse_prefs(q: str, found: dict[str, str]) -> Prefs:
         p["size"] = "Micro ATX"
     if re.search(r"\b(white|snow)\b", s):
         p["color"] = "White"
-    elif re.search(r"\b(all )?black (pc|build|case|theme|setup)\b|\ball black\b", s):
+    elif re.search(r"\bblack\b(?! (friday|ops|myth|desert))", s):   # not "black friday" or "black ops"
         p["color"] = "Black"
     m = re.search(r"\b(\d{1,3})\s*gb\s*(of\s*)?(ddr[45]\b|(ddr[45]\s*)?(ram|memory)\b)", raw)
     if m:
