@@ -89,3 +89,11 @@ case,Fractal Design Torrent,204.99,Dataset listing (mid-2025)
 gpu,PNY VCNRTX6000ADA-PB RTX 6000 Ada Generation 48GB,6974.00,Dataset listing (mid-2025). Launched at $6800 (TweakTown). Only used for AI builds
 gpu,PNY RTX PRO 6000 Blackwell Workstation Edition 96GB,8565.00,Listed at $8565 at a US retailer in spring 2025 (Tom's Hardware). Not in the dataset so it's in data/parts_extra/. Only used for AI builds
 storage,PNY CS1030 500 GB,29.99,Dataset listing (mid-2025). Cheapest 500GB NVMe for budget builds
+motherboard,ASRock B550M-ITX/ac,99.99,Dataset listing (mid-2025). Mini ITX board (AM4) for small builds
+motherboard,Gigabyte A620I AX,138.00,Dataset listing (mid-2025). Cheapest Mini ITX board for AM5
+motherboard,ASRock B650I Lightning Wifi,199.99,Dataset listing (mid-2025). Mini ITX board (AM5)
+motherboard,Gigabyte H610I,129.99,Dataset listing (mid-2025). Cheapest Mini ITX board for LGA1700 (DDR5)
+motherboard,Gigabyte B760I AORUS PRO,199.99,"Dataset listing (mid-2025). Mini ITX board (LGA1700, DDR5)"
+motherboard,ASRock B860I WiFi,159.99,Dataset listing (mid-2025). Mini ITX board (LGA1851)
+case,Cooler Master MasterBox NR200P V2,104.99,Dataset listing (mid-2025). Mini ITX case that takes a normal ATX power supply
+case,Thermaltake The Tower 100,128.99,Dataset listing (mid-2025). Mini ITX case that takes a normal ATX power supply

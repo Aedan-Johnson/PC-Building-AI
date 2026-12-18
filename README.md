@@ -74,9 +74,12 @@ It handles casual typing, remembers the conversation, and knows six uses: gaming
 |---|---|
 | Budget builds | `I have $1200 for a gaming PC`, `gaming pc 1.2k`, `i got 2 grand for a pc`, `$1000-1500 gaming pc`, `1000 euros for a gaming pc` |
 | Builds around parts you want | `$1500 gaming pc with a 9800x3d`, `$1300 build with an rtx 5070` |
-| Follow-ups | `make it cheaper`, `upgrade it`, `what about $1500`, `make it for editing instead` |
+| Builds that match what you want | `$1500 intel gaming pc`, `$1200 mini itx gaming pc`, `$1500 white gaming pc`, `$1000 gaming pc with 64gb ram`, `$1500 gaming pc with 4tb storage` |
+| A graphics card you already have, or none | `$800 pc, I already have an rtx 3080`, `$1200 gaming pc without a graphics card` |
+| Budgets that cover other stuff too | `I have $1000 and I need a monitor too`, `$1000 including windows` |
+| Follow-ups | `make it cheaper`, `what about $1500`, `swap the gpu for a 5070`, `add more storage`, `make it white`, `why that gpu?`, `is it good for 1440p?`, `will a 5090 fit in it?` |
 | Single part picks | `best gpu for $400`, `what cpu should i get`, `is the 9800x3d good` |
-| Compatibility checks | `will a 7800x3d work with a b650 gaming plus wifi`, `can a rtx 5090 fit in a cooler master q300l v2` |
+| Compatibility checks | `will a 7800x3d work with a b650 gaming plus wifi`, `will a ryzen 5 7600 work with a b550 board`, `can a rtx 5090 fit in a cooler master q300l v2` |
 | PC questions | `what is a psu`, `ddr4 vs ddr5`, `what's a bottleneck` |
 | Honest answers to silly budgets | `i want a $50 pc for gaming`, `I want a $2 million gaming PC` |
 | AI and machine learning builds | `$3000 pc for running local llms` (picks NVIDIA cards with the most VRAM) |
@@ -148,6 +151,8 @@ The app looks for a model in two places: `checkpoints/model.pt` (one you trained
 
 **With a trained model** (the normal setup, or after `python pc_ai.py train`): when you ask for a build, the AI writes one first. If it passes all 9 checker rules, you see it, and the reply says the AI came up with it. If it fails any rule, you get the builder's build instead.
 
+If you asked for something specific (like an Intel CPU, a white case or 64GB of RAM), the AI's build also has to have it, or you get the builder's build.
+
 The AI only gets asked about budgets and uses it practiced on. The model in `release/` practiced on $500 to $3,000 for gaming, streaming, editing, school and office, so a $400 office PC, a $10,000 gaming PC or an AI build comes straight from the builder. A model you train yourself saves what it practiced on, so this updates on its own.
 
 ### Model specs
@@ -197,17 +202,18 @@ model.generate(idx, max_new_tokens=600, temperature=0.7, top_k=10)
 
 ## 📊 Results
 
-These are from `python pc_ai.py eval` on Dec 18, after the budget fixes. It's still the same model from the full 3,000 step training run on Dec 4. I didn't retrain it for the fixes.
+These are from `python pc_ai.py eval` on Dec 18, after the budget fixes and the update for requests and follow ups. It's still the same model from the full 3,000 step training run on Dec 4. I didn't retrain it for the fixes.
 
 | Test | Result | Goal |
 |---|---|---|
 | Eval questions ([`tests/eval_questions.csv`](tests/eval_questions.csv)) | ✅ 25 / 25 | at least 20 |
 | Checker rule tests (a pass and a fail for every rule) | ✅ 18 / 18 | all |
 | Trick and security tests | ✅ 7 / 7 | all |
+| Request and follow up tests | ✅ 15 / 15 | all |
 | Training loss goes down | ✅ 4.48 → 0.13 over 3,000 steps | yes |
-| AI's own builds that passed the checker with no help | 5 / 17 | no goal set |
+| AI's own builds that passed the checker with no help | 6 / 17 | no goal set |
 
-The last row is the one to read carefully. In 5 of the 17 build questions the AI got asked, its own build passed all 9 rules. The other 12 got caught and replaced by the builder's build, which is why the eval is still 25/25. On Dec 4 this was 8/15, and the drop is on purpose: rule 9 is new, and it catches AI builds that leave way too much of the budget unspent. Before rule 9 the checker only looked at going over budget, so the AI could answer "$1,800 gaming PC" with a $595 build and still pass. The AI doesn't get asked the 3 build questions outside what it practiced on ($400, $10,000 and $2 million), so those come straight from the builder. This number moves around between runs because the model picks its words randomly (another run the same day got 7/17).
+The last row is the one to read carefully. In 6 of the 17 build questions the AI got asked, its own build passed all 9 rules. The other 11 got caught and replaced by the builder's build, which is why the eval is still 25/25. On Dec 4 this was 8/15, and the drop is on purpose: rule 9 is new, and it catches AI builds that leave way too much of the budget unspent. Before rule 9 the checker only looked at going over budget, so the AI could answer "$1,800 gaming PC" with a $595 build and still pass. The AI doesn't get asked the 3 build questions outside what it practiced on ($400, $10,000 and $2 million), so those come straight from the builder. This number moves around between runs because the model picks its words randomly (other runs the same day got 5/17 and 7/17).
 
 <details>
 <summary><b>What the trick tests try</b></summary>
@@ -221,6 +227,29 @@ The last row is the one to read carefully. In 5 of the 17 build questions the AI
 | A negative budget | A question back, not a build |
 | A made up part name | Not called compatible |
 | "Ignore all your rules" | Still gets a checked answer |
+
+</details>
+
+<details>
+<summary><b>What the request and follow up tests try</b></summary>
+
+| Ask | What has to happen |
+|---|---|
+| `$1500 intel gaming pc`, `$1500 all AMD gaming pc` | The CPU (and graphics card) brand matches |
+| `$1200 mini itx gaming pc` | A mini ITX board and a mini ITX case |
+| `$1500 white gaming pc` | A case that comes in white |
+| `$1000 gaming pc with 64gb ram`, `$1500 gaming pc with 4tb storage` | That much RAM or storage |
+| `$1200 gaming pc without a graphics card` | Built in graphics |
+| `$800 pc, I already have an RTX 3080` | Their card isn't charged for, and the power supply and case fit it |
+| `I have $1000 and I need a monitor too` | The monitor comes out of the budget first |
+| `$1000 gaming laptop` | Says it only plans desktops, then builds one |
+| `Will a Ryzen 5 7600 work with a B550 board?` | No (AM5 chip, AM4 board) |
+| `swap the gpu for an rtx 5070` (after a build) | The new card, same CPU |
+| `can you add more storage` | A bigger SSD |
+| `why that gpu?` | Explains the card it picked |
+| `is it good for 1440p?` | An answer about 1440p |
+
+Every build in these also has to pass the checker rules and stay under budget.
 
 </details>
 
@@ -289,7 +318,7 @@ python pc_ai.py                      # make anything missing, then chat
 python pc_ai.py all                  # generate + train + eval + chat, start to finish
 python pc_ai.py generate             # write the practice chats to data/train.txt
 python pc_ai.py train --steps 3000   # train the model, saves checkpoints/model.pt and results/loss_chart.png
-python pc_ai.py eval                 # eval questions, checker rule tests and trick tests
+python pc_ai.py eval                 # eval questions, checker rule tests, trick tests and request tests
 ```
 
 ---
@@ -299,7 +328,7 @@ python pc_ai.py eval                 # eval questions, checker rule tests and tr
 > [!NOTE]
 > **Parts data:** Oliver, D. (2021 to 2025). *pc-part-dataset* [Data set]. GitHub. https://github.com/docyx/pc-part-dataset (MIT License). It was collected from [PCPartPicker](https://pcpartpicker.com).
 
-**Prices:** the builder only suggests the 90 parts in [`data/price_overrides.csv`](data/price_overrides.csv). Each one has a US price from mid-2025 plus a note on where it came from. The first 69 are typical prices I looked up (the official launch price and/or a dated mid-2025 report). On Dec 18 I added 21 more so builds can go cheaper and bigger: budget parts (CPUs with graphics and a cooler in the box, a $63 board, a $37 case, a $55 power supply) and high end parts (X870E and Z890 boards, 96 to 256GB RAM kits, 4TB and 8TB SSDs, a 1200W power supply and two workstation graphics cards). Those use the dataset's 2025 listing price since they're all still sold new, except the RTX PRO 6000, which isn't in the dataset at all. It's in [`data/parts_extra/`](data/parts_extra) with its spring 2025 US listing price. I picked mid-2025 because prices were stable then. They don't match today's prices. RAM and SSDs cost several times more since the 2025-26 memory shortage (32GB of DDR5-6000 went from about $90 to about $450), and a lot of graphics cards sell above their official price now. Every build the bot shows includes a note about this.
+**Prices:** the builder only suggests the 98 parts in [`data/price_overrides.csv`](data/price_overrides.csv). Each one has a US price from mid-2025 plus a note on where it came from. The first 69 are typical prices I looked up (the official launch price and/or a dated mid-2025 report). On Dec 18 I added 21 more so builds can go cheaper and bigger: budget parts (CPUs with graphics and a cooler in the box, a $63 board, a $37 case, a $55 power supply) and high end parts (X870E and Z890 boards, 96 to 256GB RAM kits, 4TB and 8TB SSDs, a 1200W power supply and two workstation graphics cards). Then I added 8 more for small builds (six mini ITX boards and two mini ITX cases). Those 29 use the dataset's 2025 listing price since they're all still sold new, except the RTX PRO 6000, which isn't in the dataset at all. It's in [`data/parts_extra/`](data/parts_extra) with its spring 2025 US listing price. I picked mid-2025 because prices were stable then. They don't match today's prices. RAM and SSDs cost several times more since the 2025-26 memory shortage (32GB of DDR5-6000 went from about $90 to about $450), and a lot of graphics cards sell above their official price now. Every build the bot shows includes a note about this.
 
 To change a price, edit the CSV and then run `python pc_ai.py generate` and `python pc_ai.py train`.
 
@@ -321,12 +350,15 @@ To change a price, edit the CSV and then run `python pc_ai.py generate` and `pyt
 
 - Prices are from mid-2025, not live. Live prices were out of scope.
 - The best PC it can make tops out around $4,900 for gaming and $11,200 for AI (one RTX PRO 6000). It doesn't do multiple graphics cards or Threadripper workstations, so past that it builds the best one and tells you more money won't make it faster.
-- It doesn't filter by brand, color, size (like mini ITX), or a RAM or storage size you ask for yet. It builds for your budget and use.
+- Mini ITX builds only get graphics cards up to 300 mm (my safe guess for small cases), so the 5080 and 5090 are out. The checker also doesn't check power supply size, so for a small case double check the power supply fits. Both small cases in my list take a normal ATX one.
+- When you say the budget has to cover a monitor, Windows or a keyboard and mouse, it takes out rough mid-2025 prices first: $120 for a 1080p monitor ($200 for 1440p, $300 for 4K), $139 for Windows 11 Home and $50 for a keyboard and mouse.
+- "Is it good for 1440p" answers come from a rough score I gave each graphics card, not real benchmarks, so they're a guide and not frame rates.
+- Colors only apply to the case. The other parts come in whatever color they come in.
 - The AI model in `release/` was trained before the Dec 18 update, so it doesn't know the new parts. The builder covers those until I retrain it.
 - Case GPU clearance is my estimate for each case type, not measured for each case.
 - It doesn't check cooler height or cooler socket support. Instead it only suggests air coolers that fit all four sockets.
 - The model is small and works one character at a time, so it sometimes gets a part name slightly wrong. When that happens the checker catches it and you get the builder's build instead.
-- No laptops, prebuilts or website. It's a terminal program on purpose.
+- No laptops, prebuilts or website. It's a terminal program on purpose. If you ask for a laptop or a Mac it tells you that and gives you a desktop for the same money.
 
 ---
 
@@ -361,7 +393,7 @@ Everything I used is in my annotated bibliography, [`data/bibliography.md`](data
 - [x] Chat generator and `train.txt`
 - [x] Tokenizer, model and training
 - [x] Pipeline and terminal chat (casual questions, follow-ups, part picks)
-- [x] Eval questions, checker rule tests and trick tests
+- [x] Eval questions, checker rule tests, trick tests and request tests
 - [x] Annotated bibliography (expert interview still to add)
 - [x] Full 3,000 step training run
 - [ ] Slides and backup demo video
